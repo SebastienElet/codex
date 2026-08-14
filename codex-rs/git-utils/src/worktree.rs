@@ -81,7 +81,7 @@ pub fn resolve_or_create_worktree(
         if *index == 0 {
             return Err(GitToolingError::WorktreeInPrimaryCheckout {
                 name: name.to_string(),
-                path: primary_checkout.clone(),
+                path: primary_checkout,
             });
         }
         if record.prunable || !record.path.try_exists()? {
