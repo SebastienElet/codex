@@ -1,10 +1,21 @@
-use crate::app::{AppExitInfo, ExitReason};
-use crate::render::renderable::{ColumnRenderable, Renderable};
-use crate::tui::{FrameRequester, Tui, TuiEvent};
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::prelude::{Buffer, Rect, Stylize as _, Widget};
+use crate::app::AppExitInfo;
+use crate::app::ExitReason;
+use crate::render::renderable::ColumnRenderable;
+use crate::render::renderable::Renderable;
+use crate::tui::FrameRequester;
+use crate::tui::Tui;
+use crate::tui::TuiEvent;
+use crossterm::event::KeyCode;
+use crossterm::event::KeyEvent;
+use crossterm::event::KeyEventKind;
+use crossterm::event::KeyModifiers;
+use ratatui::prelude::Buffer;
+use ratatui::prelude::Rect;
+use ratatui::prelude::Stylize as _;
+use ratatui::prelude::Widget;
 use ratatui::text::Line;
-use ratatui::widgets::{Clear, WidgetRef};
+use ratatui::widgets::Clear;
+use ratatui::widgets::WidgetRef;
 use tokio_stream::StreamExt;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -132,7 +143,14 @@ impl WidgetRef for &WorktreeExitPromptScreen {
                 WorktreeExitAction::Keep => "Keep",
                 WorktreeExitAction::Remove => "Remove",
             };
-            let line = format!("{}{label}", if self.highlighted == action { "> " } else { "  " });
+            let line = format!(
+                "{}{label}",
+                if self.highlighted == action {
+                    "> "
+                } else {
+                    "  "
+                }
+            );
             column.push(if self.highlighted == action {
                 Line::from(line.cyan())
             } else {

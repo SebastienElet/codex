@@ -1,11 +1,18 @@
 use super::*;
-use crate::app::{AppExitInfo, ExitReason};
-use crate::{Cli, test_backend::VT100Backend, tui::FrameRequester};
+use crate::Cli;
+use crate::app::AppExitInfo;
+use crate::app::ExitReason;
+use crate::test_backend::VT100Backend;
+use crate::tui::FrameRequester;
 use clap::Parser;
 use codex_protocol::ThreadId;
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::KeyCode;
+use crossterm::event::KeyEvent;
+use crossterm::event::KeyEventKind;
+use crossterm::event::KeyModifiers;
 use pretty_assertions::assert_eq;
-use ratatui::{Terminal, widgets::FrameExt};
+use ratatui::Terminal;
+use ratatui::widgets::FrameExt;
 
 fn new_prompt() -> WorktreeExitPromptScreen {
     WorktreeExitPromptScreen::new(FrameRequester::test_dummy())
@@ -156,8 +163,5 @@ fn worktree_app_exit_info_transports_exit_info_and_action() {
         wrapped.exit_info.exit_reason,
         ExitReason::UserRequested
     ));
-    assert_eq!(
-        wrapped.worktree_exit_action,
-        WorktreeExitAction::Remove
-    );
+    assert_eq!(wrapped.worktree_exit_action, WorktreeExitAction::Remove);
 }

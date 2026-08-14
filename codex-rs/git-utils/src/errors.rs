@@ -28,10 +28,7 @@ pub enum GitToolingError {
     #[error(
         "branch `{name}` is checked out in the primary checkout at {path:?}; run Codex there or choose another branch"
     )]
-    WorktreeInPrimaryCheckout {
-        name: String,
-        path: AbsolutePathBuf,
-    },
+    WorktreeInPrimaryCheckout { name: String, path: AbsolutePathBuf },
     #[error(
         "cannot use worktree path {path:?} because it already exists; move or remove it and retry"
     )]
@@ -54,10 +51,7 @@ pub enum GitToolingError {
     #[error(
         "cannot create branch `{name}` at worktree path {path:?} because the repository has no commit to use as a base; create an initial commit and retry"
     )]
-    WorktreeBaseNotFound {
-        path: AbsolutePathBuf,
-        name: String,
-    },
+    WorktreeBaseNotFound { path: AbsolutePathBuf, name: String },
     #[error("`git worktree list` returned malformed porcelain output")]
     MalformedWorktreeList,
     #[error("path {path:?} must be relative to the repository root")]

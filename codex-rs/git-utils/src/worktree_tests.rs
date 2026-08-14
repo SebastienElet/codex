@@ -80,7 +80,9 @@ fn absolute(path: &Path) -> AbsolutePathBuf {
 }
 
 fn expected_worktree(repository: &Path, name: &str) -> GitWorktree {
-    let primary_checkout = repository.canonicalize().expect("canonical repository path");
+    let primary_checkout = repository
+        .canonicalize()
+        .expect("canonical repository path");
     GitWorktree {
         path: absolute(&primary_checkout.join(".codex/worktrees").join(name)),
         primary_checkout: absolute(&primary_checkout),
@@ -93,7 +95,11 @@ fn assert_created_from(repository: &Path, name: &str, expected_tip: &str) -> Git
     assert_eq!(
         git_stdout(
             repository,
-            ["rev-parse", "--verify", &format!("refs/heads/{name}^{{commit}}")],
+            [
+                "rev-parse",
+                "--verify",
+                &format!("refs/heads/{name}^{{commit}}")
+            ],
         ),
         expected_tip
     );
@@ -134,8 +140,12 @@ fn reuses_registered_worktree_with_space() {
     let (fixture, repository) = init_repository();
     let linked = fixture.path().join("linked worktree");
     add_worktree(&repository, "feature-one", &linked);
-    let primary_checkout = repository.canonicalize().expect("canonical repository path");
-    let linked = linked.canonicalize().expect("canonical linked worktree path");
+    let primary_checkout = repository
+        .canonicalize()
+        .expect("canonical repository path");
+    let linked = linked
+        .canonicalize()
+        .expect("canonical linked worktree path");
     let actual = resolve_or_create_worktree(&repository, "feature-one").expect("reuse worktree");
     assert_eq!(
         actual,
@@ -170,7 +180,9 @@ fn rejects_case_aliases_without_creating_a_second_worktree() {
         GitWorktree {
             path: linked,
             primary_checkout: absolute(
-                &repository.canonicalize().expect("canonical repository path")
+                &repository
+                    .canonicalize()
+                    .expect("canonical repository path")
             ),
         }
     );
@@ -178,8 +190,16 @@ fn rejects_case_aliases_without_creating_a_second_worktree() {
         &repository,
         ["for-each-ref", "--format=%(refname)", "refs/heads/"],
     );
-    assert!(local_refs.lines().any(|reference| reference == "refs/heads/Foo"));
-    assert!(!local_refs.lines().any(|reference| reference == "refs/heads/foo"));
+    assert!(
+        local_refs
+            .lines()
+            .any(|reference| reference == "refs/heads/Foo")
+    );
+    assert!(
+        !local_refs
+            .lines()
+            .any(|reference| reference == "refs/heads/foo")
+    );
     git(&repository, ["pack-refs", "--all"]);
     let paths_before = registered_worktree_paths(&repository);
 
@@ -266,8 +286,7 @@ fn rejects_unicode_aliases_after_packing_refs() {
 #[test]
 fn rejects_branch_inventory_warnings_before_mutation() {
     let (_fixture, repository) = init_repository();
-    std::fs::write(repository.join(".git/refs/heads/Foo"), "broken\n")
-        .expect("write broken ref");
+    std::fs::write(repository.join(".git/refs/heads/Foo"), "broken\n").expect("write broken ref");
     let paths_before = registered_worktree_paths(&repository);
 
     let error = resolve_or_create_worktree(&repository, "foo")
@@ -389,15 +408,15 @@ fn rejects_unborn_repository_without_creating_branch_or_worktree() {
     let GitToolingError::WorktreeBaseNotFound { path, name } = error else {
         panic!("unexpected error: {error:?}");
     };
-    assert_eq!(
-        (path, name),
-        (expected.path.clone(), "feature".to_string())
-    );
+    assert_eq!((path, name), (expected.path.clone(), "feature".to_string()));
     assert_eq!(
         ref_resolves_to_commit(&repository, "refs/heads/feature").expect("check feature ref"),
         false
     );
-    assert_eq!(expected.path.try_exists().expect("check target path"), false);
+    assert_eq!(
+        expected.path.try_exists().expect("check target path"),
+        false
+    );
     assert_eq!(registered_worktree_paths(&repository).len(), 1);
 }
 
@@ -406,10 +425,20 @@ fn removes_clean_worktree_without_deleting_branch() {
     let (_fixture, repository) = init_repository();
     let tip = git_stdout(&repository, ["rev-parse", "--verify", "HEAD^{commit}"]);
     let worktree = assert_created_from(&repository, "removable", &tip);
-    let expected_primary = absolute(&repository.canonicalize().expect("canonical repository path"));
+    let expected_primary = absolute(
+        &repository
+            .canonicalize()
+            .expect("canonical repository path"),
+    );
     remove_worktree(&worktree).expect("remove clean worktree");
-    assert_eq!(worktree.path.try_exists().expect("check worktree path"), false);
-    assert_eq!(registered_worktree_paths(&repository), vec![expected_primary]);
+    assert_eq!(
+        worktree.path.try_exists().expect("check worktree path"),
+        false
+    );
+    assert_eq!(
+        registered_worktree_paths(&repository),
+        vec![expected_primary]
+    );
     assert_eq!(
         git_stdout(
             &repository,
@@ -422,8 +451,8 @@ fn removes_clean_worktree_without_deleting_branch() {
 #[test]
 fn remove_worktree_relocates_process_cwd_before_removal() {
     if let Some(path) = std::env::var_os(REMOVE_CHILD_PATH_ENV) {
-        let primary_checkout = std::env::var_os(REMOVE_CHILD_PRIMARY_ENV)
-            .expect("child primary checkout path");
+        let primary_checkout =
+            std::env::var_os(REMOVE_CHILD_PRIMARY_ENV).expect("child primary checkout path");
         let worktree = GitWorktree {
             path: absolute(Path::new(&path)),
             primary_checkout: absolute(Path::new(&primary_checkout)),
@@ -559,7 +588,11 @@ fn refuses_to_remove_dirty_worktree_without_mutation() {
     let changed = worktree.path.join("tracked.txt");
     std::fs::write(&changed, "dirty\n").expect("modify linked worktree");
     let expected_paths = vec![
-        absolute(&repository.canonicalize().expect("canonical repository path")),
+        absolute(
+            &repository
+                .canonicalize()
+                .expect("canonical repository path"),
+        ),
         worktree.path.clone(),
     ];
 
@@ -587,7 +620,11 @@ fn rejects_branch_in_primary_worktree() {
     } else {
         init_repository()
     };
-    let expected_path = absolute(&repository.canonicalize().expect("canonical repository path"));
+    let expected_path = absolute(
+        &repository
+            .canonicalize()
+            .expect("canonical repository path"),
+    );
     let error = resolve_or_create_worktree(&repository, "main").expect_err("reject primary branch");
     let GitToolingError::WorktreeInPrimaryCheckout { name, path } = error else {
         panic!("unexpected error: {error:?}");
@@ -614,7 +651,9 @@ fn rejects_invalid_or_normalized_worktree_name_before_creating_codex_directory()
 #[test]
 fn rejects_occupied_worktree_targets_without_mutation() {
     let (_fixture, repository) = init_repository();
-    let primary_checkout = repository.canonicalize().expect("canonical repository path");
+    let primary_checkout = repository
+        .canonicalize()
+        .expect("canonical repository path");
     let target = repository.join(".codex/worktrees/feature-two");
     std::fs::create_dir_all(&target).expect("create occupied target");
     let sentinel = target.join("sentinel.txt");
@@ -655,7 +694,9 @@ fn rejects_occupied_worktree_targets_without_mutation() {
 fn rejects_symlinked_worktree_ancestors() {
     use std::os::unix::fs::symlink;
     let (fixture, repository) = init_repository();
-    let primary_checkout = repository.canonicalize().expect("canonical repository path");
+    let primary_checkout = repository
+        .canonicalize()
+        .expect("canonical repository path");
     let external = fixture.path().join("external");
     let worktrees = repository.join(".codex/worktrees");
     std::fs::create_dir_all(worktrees.parent().expect("worktrees parent"))
@@ -700,7 +741,11 @@ fn rejects_registered_worktree_whose_directory_is_missing() {
     let (fixture, repository) = init_repository();
     let linked = fixture.path().join("missing-linked-worktree");
     add_worktree(&repository, "missing-feature", &linked);
-    let expected_path = absolute(&linked.canonicalize().expect("canonical linked worktree path"));
+    let expected_path = absolute(
+        &linked
+            .canonicalize()
+            .expect("canonical linked worktree path"),
+    );
     assert!(linked.starts_with(fixture.path()));
     assert_ne!(linked, fixture.path());
     std::fs::remove_dir_all(&linked).expect("remove linked worktree fixture");
@@ -728,7 +773,10 @@ fn rejects_registered_worktree_whose_directory_is_missing() {
 fn rejects_duplicate_worktrees_for_branch() {
     let (fixture, repository) = init_repository();
     git(&repository, ["branch", "duplicate-feature"]);
-    let paths = [fixture.path().join("duplicate-one"), fixture.path().join("duplicate-two")];
+    let paths = [
+        fixture.path().join("duplicate-one"),
+        fixture.path().join("duplicate-two"),
+    ];
     for path in &paths {
         git(
             &repository,
@@ -750,7 +798,10 @@ fn rejects_duplicate_worktrees_for_branch() {
     let GitToolingError::MultipleWorktreesForBranch { name, paths } = error else {
         panic!("unexpected error: {error:?}");
     };
-    assert_eq!((name, paths), ("duplicate-feature".to_string(), expected_paths));
+    assert_eq!(
+        (name, paths),
+        ("duplicate-feature".to_string(), expected_paths)
+    );
 }
 
 #[test]

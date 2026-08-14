@@ -115,8 +115,12 @@ struct MultitoolCli {
     #[clap(flatten)]
     pub feature_toggles: FeatureToggles,
 
-    /// Run the interactive TUI in a named Git worktree.
-    #[arg(short = 'w', long = "worktree", value_name = "NAME")]
+    #[arg(
+        short = 'w',
+        long = "worktree",
+        value_name = "NAME",
+        help = "Run the interactive TUI in a named Git worktree"
+    )]
     worktree: Option<String>,
 
     #[clap(flatten)]
@@ -3099,8 +3103,8 @@ mod tests {
             ),
         ] {
             let cli = MultitoolCli::try_parse_from(args).expect("parse worktree remote option");
-            let error = validate_worktree_options(&cli)
-                .expect_err("worktree should reject remote options");
+            let error =
+                validate_worktree_options(&cli).expect_err("worktree should reject remote options");
             assert_eq!(error.to_string(), expected);
         }
     }

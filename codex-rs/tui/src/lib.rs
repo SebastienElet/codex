@@ -79,9 +79,6 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 pub use token_usage::TokenUsage;
-pub use worktree_exit_prompt::WorktreeAppExitInfo;
-pub use worktree_exit_prompt::WorktreeExitAction;
-use worktree_exit_prompt::WorktreeExitPrompt;
 use tracing::error;
 use tracing::warn;
 use tracing_appender::non_blocking;
@@ -89,6 +86,9 @@ use tracing_subscriber::EnvFilter;
 use tracing_subscriber::prelude::*;
 use url::Url;
 use uuid::Uuid;
+pub use worktree_exit_prompt::WorktreeAppExitInfo;
+pub use worktree_exit_prompt::WorktreeExitAction;
+use worktree_exit_prompt::WorktreeExitPrompt;
 
 pub(crate) use codex_app_server_client::legacy_core;
 
@@ -207,9 +207,9 @@ mod version;
 mod width;
 #[cfg(any(target_os = "windows", test))]
 mod windows_sandbox;
-mod worktree_exit_prompt;
 mod workspace_command;
 mod workspace_messages;
+mod worktree_exit_prompt;
 
 mod wrapping;
 
@@ -1815,7 +1815,7 @@ async fn run_ratatui_app(
         StartupHooksReviewOutcome::OpenHooksBrowser(data) => Some(data),
     };
 
-    let app_result = App::run(
+    App::run(
         &mut tui,
         app_server,
         config,
@@ -1837,9 +1837,7 @@ async fn run_ratatui_app(
         startup_bootstrap,
         startup_hooks_browser,
     )
-    .await;
-
-    app_result
+    .await
     }
     .await;
 

@@ -115,7 +115,9 @@ where
     S: AsRef<OsStr>,
 {
     let run = run_git(dir, args, env)?;
-    let stderr = String::from_utf8_lossy(&run.output.stderr).trim().to_string();
+    let stderr = String::from_utf8_lossy(&run.output.stderr)
+        .trim()
+        .to_string();
     if !stderr.is_empty() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,

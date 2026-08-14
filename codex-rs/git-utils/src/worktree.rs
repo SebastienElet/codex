@@ -88,9 +88,8 @@ pub fn resolve_or_create_worktree(
         let existing_name = reference
             .strip_prefix(b"refs/heads/")
             .ok_or(std::io::Error::from(std::io::ErrorKind::InvalidData))?;
-        let existing_name = std::str::from_utf8(existing_name).map_err(|source| {
-            std::io::Error::new(std::io::ErrorKind::InvalidData, source)
-        })?;
+        let existing_name = std::str::from_utf8(existing_name)
+            .map_err(|source| std::io::Error::new(std::io::ErrorKind::InvalidData, source))?;
         let existing_components = existing_name
             .split('/')
             .map(branch_component_keys)
@@ -98,9 +97,7 @@ pub fn resolve_or_create_worktree(
         if existing_components
             .iter()
             .zip(&requested_components)
-            .all(|(existing, requested)| {
-                existing.0 == requested.0 || existing.1 == requested.1
-            })
+            .all(|(existing, requested)| existing.0 == requested.0 || existing.1 == requested.1)
         {
             branch_conflict_exists = true;
         }
@@ -269,10 +266,7 @@ where
     remove()
 }
 
-fn ref_resolves_to_commit(
-    repository: &Path,
-    reference: &str,
-) -> Result<bool, GitToolingError> {
+fn ref_resolves_to_commit(repository: &Path, reference: &str) -> Result<bool, GitToolingError> {
     let env = None;
     match run_git_for_status(
         repository,
@@ -398,8 +392,7 @@ fn parse_worktree_record(fields: &[&[u8]]) -> Result<WorktreeRecord, GitToolingE
     for field in &fields[1..] {
         if let Some(head) = field.strip_prefix(b"HEAD ") {
             mark_once(&mut head_seen)?;
-            if !matches!(head.len(), 40 | 64) || !head.iter().all(u8::is_ascii_hexdigit)
-            {
+            if !matches!(head.len(), 40 | 64) || !head.iter().all(u8::is_ascii_hexdigit) {
                 return Err(GitToolingError::MalformedWorktreeList);
             }
         } else if let Some(branch_ref) = field.strip_prefix(b"branch ") {
