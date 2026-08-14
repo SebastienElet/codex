@@ -48,7 +48,7 @@ filter = 'package(codex-app-server-protocol) & (test(typescript_schema_fixtures_
 test-group = 'app_server_protocol_codegen'
 
 [[profile.default.overrides]]
-filter = 'package(codex-git-utils) & kind(test)'
+filter = 'package(codex-git-utils)'
 test-group = 'git_utils_processes'
 
 [[profile.default.overrides]]
@@ -64,7 +64,7 @@ filter = 'package(codex-app-server) & kind(test)'
 test-group = 'app_server_integration_local'
 
 [[profile.local.overrides]]
-filter = 'package(codex-git-utils) & kind(test)'
+filter = 'package(codex-git-utils)'
 test-group = 'git_utils_processes'
 
 [[profile.default.overrides]]
