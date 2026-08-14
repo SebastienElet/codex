@@ -31,6 +31,8 @@ use codex_tui::AppExitInfo;
 use codex_tui::Cli as TuiCli;
 use codex_tui::ExitReason;
 use codex_tui::UpdateAction;
+use codex_tui::WorktreeAppExitInfo;
+use codex_tui::WorktreeExitAction;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use codex_utils_cli::CliConfigOverrides;
 use codex_utils_cli::ProfileV2Name;
@@ -78,6 +80,8 @@ use codex_core::config::resolve_profile_v2_config_path;
 use codex_features::FEATURES;
 use codex_features::Stage;
 use codex_features::is_known_feature_key;
+use codex_git_utils::remove_worktree;
+use codex_git_utils::resolve_or_create_worktree;
 use codex_home::CodexHomeUserInstructionsProvider;
 use codex_login::AuthManager;
 use codex_login::CodexAuth;
@@ -110,6 +114,10 @@ struct MultitoolCli {
 
     #[clap(flatten)]
     pub feature_toggles: FeatureToggles,
+
+    /// Run the interactive TUI in a named Git worktree.
+    #[arg(short = 'w', long = "worktree", value_name = "NAME")]
+    worktree: Option<String>,
 
     #[clap(flatten)]
     remote: InteractiveRemoteOptions,
@@ -984,17 +992,38 @@ fn main() -> anyhow::Result<()> {
     })
 }
 
+fn validate_worktree_options(cli: &MultitoolCli) -> anyhow::Result<()> {
+    if cli.worktree.is_none() {
+        return Ok(());
+    }
+    if cli.subcommand.is_some() {
+        anyhow::bail!(
+            "`--worktree` is only supported for root interactive sessions; it cannot be used with a subcommand"
+        );
+    }
+    if cli.remote.remote.is_some() {
+        anyhow::bail!("`--worktree` cannot be used with `--remote`");
+    }
+    if cli.remote.remote_auth_token_env.is_some() {
+        anyhow::bail!("`--worktree` cannot be used with `--remote-auth-token-env`");
+    }
+    Ok(())
+}
+
 async fn cli_main(
     arg0_paths: Arg0DispatchPaths,
     remote_control_disabled: bool,
 ) -> anyhow::Result<()> {
+    let cli = MultitoolCli::parse();
+    validate_worktree_options(&cli)?;
     let MultitoolCli {
         config_overrides: mut root_config_overrides,
         feature_toggles,
+        worktree,
         remote,
         mut interactive,
         subcommand,
-    } = MultitoolCli::parse();
+    } = cli;
     // Fold --enable/--disable into config overrides so they flow to all subcommands.
     let toggle_overrides = feature_toggles.to_overrides()?;
     root_config_overrides.raw_overrides.extend(toggle_overrides);
@@ -1015,14 +1044,45 @@ async fn cli_main(
                 &mut interactive.config_overrides,
                 root_config_overrides.clone(),
             );
+            let worktree_handle = match worktree {
+                Some(name) => {
+                    let source = match interactive.cwd.as_deref() {
+                        Some(cwd) => cwd.to_path_buf(),
+                        None => std::env::current_dir()?,
+                    };
+                    let handle = resolve_or_create_worktree(&source, &name)?;
+                    interactive.cwd = Some(handle.path().to_path_buf());
+                    Some(handle)
+                }
+                None => None,
+            };
+            let mode = match &worktree_handle {
+                Some(_) => InteractiveTuiMode::Worktree,
+                None => InteractiveTuiMode::Standard,
+            };
             let exit_info = run_interactive_tui(
+                mode,
                 interactive,
                 root_remote.clone(),
                 root_remote_auth_token_env.clone(),
                 arg0_paths.clone(),
             )
             .await?;
-            handle_app_exit(exit_info)?;
+            match (worktree_handle, exit_info) {
+                (None, InteractiveTuiExit::Standard(exit_info)) => handle_app_exit(exit_info)?,
+                (Some(handle), InteractiveTuiExit::Worktree(exit_info)) => {
+                    let action = exit_info.worktree_exit_action;
+                    handle_app_exit(exit_info.exit_info)?;
+                    match action {
+                        WorktreeExitAction::Keep => {}
+                        WorktreeExitAction::Remove => remove_worktree(&handle)?,
+                    }
+                }
+                (None, InteractiveTuiExit::Worktree(_))
+                | (Some(_), InteractiveTuiExit::Standard(_)) => {
+                    anyhow::bail!("interactive TUI mode and exit type did not match")
+                }
+            }
         }
         Some(Subcommand::Exec(mut exec_cli)) => {
             reject_remote_mode_for_subcommand(
@@ -1295,6 +1355,7 @@ async fn cli_main(
                 config_overrides,
             );
             let exit_info = run_interactive_tui(
+                InteractiveTuiMode::Standard,
                 interactive,
                 remote.remote.or(root_remote.clone()),
                 remote
@@ -1303,7 +1364,12 @@ async fn cli_main(
                 arg0_paths.clone(),
             )
             .await?;
-            handle_app_exit(exit_info)?;
+            match exit_info {
+                InteractiveTuiExit::Standard(exit_info) => handle_app_exit(exit_info)?,
+                InteractiveTuiExit::Worktree(_) => {
+                    anyhow::bail!("standard interactive TUI returned worktree exit information")
+                }
+            }
         }
         Some(Subcommand::Archive(cmd)) => {
             let output = run_session_archive_cli_command(
@@ -1370,6 +1436,7 @@ async fn cli_main(
                 config_overrides,
             );
             let exit_info = run_interactive_tui(
+                InteractiveTuiMode::Standard,
                 interactive,
                 remote.remote.or(root_remote.clone()),
                 remote
@@ -1378,7 +1445,12 @@ async fn cli_main(
                 arg0_paths.clone(),
             )
             .await?;
-            handle_app_exit(exit_info)?;
+            match exit_info {
+                InteractiveTuiExit::Standard(exit_info) => handle_app_exit(exit_info)?,
+                InteractiveTuiExit::Worktree(_) => {
+                    anyhow::bail!("standard interactive TUI returned worktree exit information")
+                }
+            }
         }
         Some(Subcommand::Login(mut login_cli)) => {
             reject_remote_mode_for_subcommand(
@@ -2370,12 +2442,38 @@ fn read_remote_auth_token_from_env_var(env_var_name: &str) -> anyhow::Result<Str
     read_remote_auth_token_from_env_var_with(env_var_name, |name| std::env::var(name))
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum InteractiveTuiMode {
+    Standard,
+    Worktree,
+}
+
+#[derive(Debug)]
+enum InteractiveTuiExit {
+    Standard(AppExitInfo),
+    Worktree(WorktreeAppExitInfo),
+}
+
+impl InteractiveTuiMode {
+    fn fatal_exit(self, message: impl Into<String>) -> InteractiveTuiExit {
+        let exit_info = AppExitInfo::fatal(message);
+        match self {
+            Self::Standard => InteractiveTuiExit::Standard(exit_info),
+            Self::Worktree => InteractiveTuiExit::Worktree(WorktreeAppExitInfo {
+                exit_info,
+                worktree_exit_action: WorktreeExitAction::Keep,
+            }),
+        }
+    }
+}
+
 async fn run_interactive_tui(
+    mode: InteractiveTuiMode,
     mut interactive: TuiCli,
     remote: Option<String>,
     remote_auth_token_env: Option<String>,
     arg0_paths: Arg0DispatchPaths,
-) -> std::io::Result<AppExitInfo> {
+) -> std::io::Result<InteractiveTuiExit> {
     if let Some(prompt) = interactive.prompt.take() {
         // Normalize CRLF/CR to LF so CLI-provided text can't leak `\r` into TUI state.
         interactive.prompt = Some(prompt.replace("\r\n", "\n").replace('\r', "\n"));
@@ -2384,7 +2482,7 @@ async fn run_interactive_tui(
     let terminal_info = codex_terminal_detection::terminal_info();
     if terminal_info.name == TerminalName::Dumb {
         if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
-            return Ok(AppExitInfo::fatal(
+            return Ok(mode.fatal_exit(
                 "TERM is set to \"dumb\". Refusing to start the interactive TUI because no terminal is available for a confirmation prompt (stdin/stderr is not a TTY). Run in a supported terminal or unset TERM.",
             ));
         }
@@ -2393,7 +2491,7 @@ async fn run_interactive_tui(
             "WARNING: TERM is set to \"dumb\". Codex's interactive TUI may not work in this terminal."
         );
         if !confirm("Continue anyway? [y/N]: ")? {
-            return Ok(AppExitInfo::fatal(
+            return Ok(mode.fatal_exit(
                 "Refusing to start the interactive TUI because TERM is set to \"dumb\". Run in a supported terminal or unset TERM.",
             ));
         }
@@ -2402,21 +2500,31 @@ async fn run_interactive_tui(
     let remote_endpoint = match resolve_remote_endpoint(remote, remote_auth_token_env) {
         Ok(remote_endpoint) => remote_endpoint,
         Err(err) if is_remote_auth_usage_error(&err) => {
-            return Ok(AppExitInfo::fatal(err.to_string()));
+            return Ok(mode.fatal_exit(err.to_string()));
         }
         Err(err) => return Err(err),
     };
-    let start_tui = || {
-        codex_tui::run_main(
-            interactive.clone(),
-            arg0_paths.clone(),
-            codex_config::LoaderOverrides::default(),
-            remote_endpoint.clone(),
-        )
-    };
     let mut attempted_backups = HashSet::new();
     loop {
-        let err = match start_tui().await {
+        let result = match mode {
+            InteractiveTuiMode::Standard => codex_tui::run_main(
+                interactive.clone(),
+                arg0_paths.clone(),
+                codex_config::LoaderOverrides::default(),
+                remote_endpoint.clone(),
+            )
+            .await
+            .map(InteractiveTuiExit::Standard),
+            InteractiveTuiMode::Worktree => codex_tui::run_main_with_worktree_exit_prompt(
+                interactive.clone(),
+                arg0_paths.clone(),
+                codex_config::LoaderOverrides::default(),
+                remote_endpoint.clone(),
+            )
+            .await
+            .map(InteractiveTuiExit::Worktree),
+        };
+        let err = match result {
             Ok(exit_info) => return Ok(exit_info),
             Err(err) => err,
         };
@@ -2425,15 +2533,15 @@ async fn run_interactive_tui(
         };
         if local_state_db::is_locked(startup_error.detail()) {
             local_state_db::print_locked_guidance(startup_error);
-            return Ok(AppExitInfo::fatal(startup_error.to_string()));
+            return Ok(mode.fatal_exit(startup_error.to_string()));
         }
         if !local_state_db::is_auto_backup_recoverable(startup_error) {
             local_state_db::print_diagnostic_guidance(startup_error);
-            return Ok(AppExitInfo::fatal(startup_error.to_string()));
+            return Ok(mode.fatal_exit(startup_error.to_string()));
         }
         if !attempted_backups.insert(startup_error.database_path().to_path_buf()) {
             local_state_db::print_diagnostic_guidance(startup_error);
-            return Ok(AppExitInfo::fatal(startup_error.to_string()));
+            return Ok(mode.fatal_exit(startup_error.to_string()));
         }
 
         local_state_db::print_auto_backup_start(startup_error);
@@ -2441,7 +2549,7 @@ async fn run_interactive_tui(
             Ok(backups) => local_state_db::confirm_fresh_start_rebuild(startup_error, &backups)?,
             Err(backup_err) => {
                 local_state_db::print_diagnostic_guidance(startup_error);
-                return Ok(AppExitInfo::fatal(format!(
+                return Ok(mode.fatal_exit(format!(
                     "failed to move damaged Codex local database files into a backup folder automatically: {backup_err}"
                 )));
             }
@@ -2736,6 +2844,7 @@ mod tests {
             config_overrides: mut root_overrides,
             subcommand,
             feature_toggles: _,
+            worktree: _,
             remote: _,
         } = cli;
         interactive
@@ -2773,6 +2882,7 @@ mod tests {
             config_overrides: mut root_overrides,
             subcommand,
             feature_toggles: _,
+            worktree: _,
             remote: _,
         } = cli;
         interactive
@@ -2817,6 +2927,7 @@ mod tests {
             config_overrides: root_overrides,
             subcommand,
             feature_toggles: _,
+            worktree: _,
             remote: _,
         } = cli;
 
@@ -2903,6 +3014,144 @@ mod tests {
 
         assert!(cli.subcommand.is_none());
         assert_eq!(cli.interactive.prompt.as_deref(), Some("import"));
+    }
+
+    #[test]
+    fn worktree_flag_parses_short_and_long_forms() {
+        for flag in ["-w", "--worktree"] {
+            let cli = MultitoolCli::try_parse_from(["codex", flag, "feature"])
+                .expect("parse worktree flag");
+            assert_eq!(cli.worktree.as_deref(), Some("feature"));
+        }
+    }
+
+    #[test]
+    fn worktree_flag_requires_a_name() {
+        for flag in ["-w", "--worktree"] {
+            let error = MultitoolCli::try_parse_from(["codex", flag])
+                .expect_err("worktree name should be required");
+            assert_matches!(
+                error.kind(),
+                clap::error::ErrorKind::MissingRequiredArgument
+                    | clap::error::ErrorKind::InvalidValue
+            );
+        }
+    }
+
+    #[test]
+    fn worktree_flag_parses_with_prompt_and_cwd_in_any_order() {
+        for args in [
+            ["codex", "-w", "feature", "-C", "/repo", "do work"],
+            ["codex", "do work", "-C", "/repo", "-w", "feature"],
+        ] {
+            let cli = MultitoolCli::try_parse_from(args).expect("parse interactive worktree");
+            assert_eq!(cli.worktree.as_deref(), Some("feature"));
+            assert_eq!(cli.interactive.prompt.as_deref(), Some("do work"));
+            assert_eq!(cli.interactive.cwd, Some(PathBuf::from("/repo")));
+        }
+    }
+
+    #[test]
+    fn duplicate_worktree_flag_is_rejected() {
+        let error = MultitoolCli::try_parse_from([
+            "codex",
+            "-w",
+            "feature-one",
+            "--worktree",
+            "feature-two",
+        ])
+        .expect_err("duplicate worktree flag should be rejected");
+        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
+    fn worktree_validation_rejects_subcommands() {
+        for args in [
+            ["codex", "--worktree", "feature", "exec"],
+            ["codex", "--worktree", "feature", "resume"],
+        ] {
+            let cli = MultitoolCli::try_parse_from(args).expect("parse worktree subcommand");
+            let error = validate_worktree_options(&cli)
+                .expect_err("worktree should reject every subcommand");
+            assert_eq!(
+                error.to_string(),
+                "`--worktree` is only supported for root interactive sessions; it cannot be used with a subcommand"
+            );
+        }
+    }
+
+    #[test]
+    fn worktree_validation_rejects_remote_options() {
+        for (args, expected) in [
+            (
+                ["codex", "--worktree", "feature", "--remote", "unix://sock"],
+                "`--worktree` cannot be used with `--remote`",
+            ),
+            (
+                [
+                    "codex",
+                    "--worktree",
+                    "feature",
+                    "--remote-auth-token-env",
+                    "TOKEN",
+                ],
+                "`--worktree` cannot be used with `--remote-auth-token-env`",
+            ),
+        ] {
+            let cli = MultitoolCli::try_parse_from(args).expect("parse worktree remote option");
+            let error = validate_worktree_options(&cli)
+                .expect_err("worktree should reject remote options");
+            assert_eq!(error.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn worktree_validation_preserves_existing_non_worktree_modes() {
+        for args in [
+            &["codex", "exec"][..],
+            &["codex", "--remote", "unix://sock"][..],
+        ] {
+            let cli = MultitoolCli::try_parse_from(args).expect("parse existing mode");
+            validate_worktree_options(&cli).expect("non-worktree mode should remain valid");
+        }
+    }
+
+    #[test]
+    fn worktree_early_fatal_exit_keeps_worktree() {
+        let InteractiveTuiExit::Worktree(exit_info) =
+            InteractiveTuiMode::Worktree.fatal_exit("boom")
+        else {
+            panic!("expected worktree exit");
+        };
+        assert_eq!(exit_info.worktree_exit_action, WorktreeExitAction::Keep);
+        assert_matches!(
+            exit_info.exit_info.exit_reason,
+            ExitReason::Fatal(message) if message == "boom"
+        );
+
+        let InteractiveTuiExit::Standard(exit_info) =
+            InteractiveTuiMode::Standard.fatal_exit("boom")
+        else {
+            panic!("expected standard exit");
+        };
+        assert_matches!(
+            exit_info.exit_reason,
+            ExitReason::Fatal(message) if message == "boom"
+        );
+    }
+
+    #[test]
+    fn worktree_exit_action_is_copied_before_exit_info_is_consumed() {
+        let exit = InteractiveTuiExit::Worktree(WorktreeAppExitInfo {
+            exit_info: AppExitInfo::fatal("boom"),
+            worktree_exit_action: WorktreeExitAction::Remove,
+        });
+        let InteractiveTuiExit::Worktree(exit_info) = exit else {
+            panic!("expected worktree exit");
+        };
+        let action = exit_info.worktree_exit_action;
+        drop(exit_info.exit_info);
+        assert_eq!(action, WorktreeExitAction::Remove);
     }
 
     #[test]
