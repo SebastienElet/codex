@@ -18,6 +18,7 @@ codex-utils-path-uri = { workspace = true }
 codex-utils-pty = { workspace = true }
 futures = { workspace = true, features = ["alloc"] }
 gix = { workspace = true }
+gix-quote = { workspace = true }
 once_cell = { workspace = true }
 regex = "1"
 schemars = { workspace = true }

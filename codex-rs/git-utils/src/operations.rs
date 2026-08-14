@@ -49,15 +49,29 @@ pub(crate) fn resolve_head(path: &Path) -> Result<Option<String>, GitToolingErro
 }
 
 pub(crate) fn resolve_repository_root(path: &Path) -> Result<PathBuf, GitToolingError> {
-    let root = run_git_for_stdout(
-        path,
-        vec![
-            OsString::from("rev-parse"),
-            OsString::from("--show-toplevel"),
-        ],
-        /*env*/ None,
-    )?;
-    Ok(PathBuf::from(root))
+    let run = run_git(path, ["rev-parse", "--show-toplevel"], /*env*/ None)?;
+    #[cfg(not(unix))]
+    let command = run.command;
+    let mut root = run.output.stdout;
+    if root.ends_with(b"\n") {
+        root.pop();
+    }
+    #[cfg(windows)]
+    if root.ends_with(b"\r") {
+        root.pop();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+
+        Ok(PathBuf::from(OsString::from_vec(root)))
+    }
+    #[cfg(not(unix))]
+    {
+        String::from_utf8(root)
+            .map(PathBuf::from)
+            .map_err(|source| GitToolingError::GitOutputUtf8 { command, source })
+    }
 }
 
 pub(crate) fn run_git_for_status<I, S>(
@@ -89,6 +103,18 @@ where
             command: run.command,
             source,
         })
+}
+
+pub(crate) fn run_git_for_stdout_bytes<I, S>(
+    dir: &Path,
+    args: I,
+    env: Option<&[(OsString, OsString)]>,
+) -> Result<Vec<u8>, GitToolingError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    Ok(run_git(dir, args, env)?.output.stdout)
 }
 
 fn run_git<I, S>(

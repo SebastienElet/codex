@@ -3252,6 +3252,7 @@ dependencies = [
  "codex-utils-pty",
  "futures",
  "gix",
+ "gix-quote",
  "once_cell",
  "pretty_assertions",
  "regex",

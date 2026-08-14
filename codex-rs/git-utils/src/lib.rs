@@ -8,6 +8,7 @@ mod info;
 mod operations;
 mod platform;
 mod status;
+mod worktree;
 
 /// Git configuration that rejects implicitly discovered bare repositories while
 /// preserving repositories selected explicitly through `GIT_DIR` or `--git-dir`.
@@ -48,3 +49,5 @@ pub use info::recent_commits;
 pub use info::resolve_root_git_project_for_trust;
 pub use platform::create_symlink;
 pub use status::get_has_changes_in_repo;
+pub use worktree::GitWorktree;
+pub use worktree::resolve_or_create_worktree;
