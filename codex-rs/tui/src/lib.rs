@@ -79,7 +79,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 pub use token_usage::TokenUsage;
+pub use worktree_exit_prompt::WorktreeAppExitInfo;
 pub use worktree_exit_prompt::WorktreeExitAction;
+use worktree_exit_prompt::WorktreeExitPrompt;
 use tracing::error;
 use tracing::warn;
 use tracing_appender::non_blocking;
@@ -906,11 +908,45 @@ fn can_reuse_implicit_local_daemon(
 }
 
 pub async fn run_main(
-    mut cli: Cli,
+    cli: Cli,
     arg0_paths: Arg0DispatchPaths,
     loader_overrides: LoaderOverrides,
     explicit_remote_endpoint: Option<RemoteAppServerEndpoint>,
 ) -> std::io::Result<AppExitInfo> {
+    run_main_impl(
+        cli,
+        arg0_paths,
+        loader_overrides,
+        explicit_remote_endpoint,
+        WorktreeExitPrompt::Disabled,
+    )
+    .await
+    .map(|result| result.exit_info)
+}
+
+pub async fn run_main_with_worktree_exit_prompt(
+    cli: Cli,
+    arg0_paths: Arg0DispatchPaths,
+    loader_overrides: LoaderOverrides,
+    explicit_remote_endpoint: Option<RemoteAppServerEndpoint>,
+) -> std::io::Result<WorktreeAppExitInfo> {
+    run_main_impl(
+        cli,
+        arg0_paths,
+        loader_overrides,
+        explicit_remote_endpoint,
+        WorktreeExitPrompt::Enabled,
+    )
+    .await
+}
+
+async fn run_main_impl(
+    mut cli: Cli,
+    arg0_paths: Arg0DispatchPaths,
+    loader_overrides: LoaderOverrides,
+    explicit_remote_endpoint: Option<RemoteAppServerEndpoint>,
+    worktree_exit_prompt: WorktreeExitPrompt,
+) -> std::io::Result<WorktreeAppExitInfo> {
     let strict_config = cli.strict_config;
     let (sandbox_mode, approval_policy) = if cli.dangerously_bypass_approvals_and_sandbox {
         (
@@ -1274,6 +1310,7 @@ pub async fn run_main(
 
     let app_result = run_ratatui_app(
         cli,
+        worktree_exit_prompt,
         arg0_paths,
         loader_overrides,
         strict_config,
@@ -1306,6 +1343,7 @@ pub async fn run_main(
 #[allow(clippy::too_many_arguments)]
 async fn run_ratatui_app(
     cli: Cli,
+    worktree_exit_prompt: WorktreeExitPrompt,
     arg0_paths: Arg0DispatchPaths,
     loader_overrides: LoaderOverrides,
     strict_config: bool,
@@ -1320,7 +1358,7 @@ async fn run_ratatui_app(
     log_db: Option<log_db::LogDbLayer>,
     state_db: Option<StateDbHandle>,
     environment_manager: Arc<EnvironmentManager>,
-) -> color_eyre::Result<AppExitInfo> {
+) -> color_eyre::Result<WorktreeAppExitInfo> {
     let uses_remote_workspace = app_server_target.uses_remote_workspace();
     let workload_identity_selected = is_workload_identity_selected();
     color_eyre::install()?;
@@ -1345,9 +1383,8 @@ async fn run_ratatui_app(
         initialized_terminal.stderr_guard,
     );
     let mut terminal_restore_guard = TerminalRestoreGuard::new();
-    let worktree_exit_prompt = cli.worktree_exit_prompt();
     let mut should_log_session_end = false;
-    let mut app_result = async {
+    let app_result = async {
 
     #[cfg(not(debug_assertions))]
     {
@@ -1363,7 +1400,6 @@ async fn run_ratatui_app(
                         thread_id: None,
                         resume_hint: None,
                         update_action: Some(action),
-                        worktree_exit_action: None,
                         exit_reason: ExitReason::UserRequested,
                     });
                 }
@@ -1456,7 +1492,6 @@ async fn run_ratatui_app(
                 thread_id: None,
                 resume_hint: None,
                 update_action: None,
-                worktree_exit_action: None,
                 exit_reason: ExitReason::UserRequested,
             });
         }
@@ -1503,7 +1538,6 @@ async fn run_ratatui_app(
             thread_id: None,
             resume_hint: None,
             update_action: None,
-            worktree_exit_action: None,
             exit_reason: ExitReason::Fatal(format!(
                 "No saved session found with ID {id_str}. Run `codex {action}` without an ID to choose from existing sessions."
             )),
@@ -1560,7 +1594,6 @@ async fn run_ratatui_app(
                         thread_id: None,
                         resume_hint: None,
                         update_action: None,
-                        worktree_exit_action: None,
                         exit_reason: ExitReason::UserRequested,
                     });
                 }
@@ -1620,7 +1653,6 @@ async fn run_ratatui_app(
                     thread_id: None,
                     resume_hint: None,
                     update_action: None,
-                    worktree_exit_action: None,
                     exit_reason: ExitReason::UserRequested,
                 });
             }
@@ -1649,7 +1681,6 @@ async fn run_ratatui_app(
                 thread_id: None,
                 resume_hint: None,
                 update_action: None,
-                worktree_exit_action: None,
                 exit_reason: ExitReason::UserRequested,
             });
         }
@@ -1812,17 +1843,18 @@ async fn run_ratatui_app(
     }
     .await;
 
+    let mut worktree_exit_action = WorktreeExitAction::Keep;
     if worktree_exit_prompt::should_run_worktree_exit_prompt(worktree_exit_prompt, &app_result) {
-        let action = worktree_exit_prompt::run_worktree_exit_prompt(&mut tui).await;
-        if let Ok(exit_info) = &mut app_result {
-            exit_info.worktree_exit_action = Some(action);
-        }
+        worktree_exit_action = worktree_exit_prompt::run_worktree_exit_prompt(&mut tui).await;
     }
     terminal_restore_guard.restore_silently();
     if should_log_session_end {
         session_log::log_session_end();
     }
-    app_result
+    app_result.map(|exit_info| WorktreeAppExitInfo {
+        exit_info,
+        worktree_exit_action,
+    })
 }
 
 #[expect(

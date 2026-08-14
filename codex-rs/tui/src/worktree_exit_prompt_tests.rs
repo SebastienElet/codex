@@ -95,22 +95,14 @@ fn app_exit_info(exit_reason: ExitReason) -> AppExitInfo {
         thread_id: None::<ThreadId>,
         resume_hint: None,
         update_action: None,
-        worktree_exit_action: None,
         exit_reason,
     }
 }
 
 #[test]
-fn worktree_exit_prompt_marker_is_disabled_until_enabled() {
-    let mut cli = Cli::try_parse_from(["codex"]).expect("parse cli");
-    assert_eq!(
-        cli.worktree_exit_prompt(),
-        WorktreeExitPrompt::Disabled
-    );
-
-    cli.enable_worktree_exit_prompt();
-
-    assert_eq!(cli.worktree_exit_prompt(), WorktreeExitPrompt::Enabled);
+fn cli_parsing_does_not_require_worktree_prompt_state() {
+    let cli = Cli::try_parse_from(["codex"]).expect("parse cli");
+    assert_eq!(cli.prompt, None);
 }
 
 #[test]
@@ -151,4 +143,21 @@ fn worktree_exit_prompt_is_skipped_when_enabled_for_error() {
         WorktreeExitPrompt::Enabled,
         &result
     ));
+}
+
+#[test]
+fn worktree_app_exit_info_transports_exit_info_and_action() {
+    let wrapped = WorktreeAppExitInfo {
+        exit_info: app_exit_info(ExitReason::UserRequested),
+        worktree_exit_action: WorktreeExitAction::Remove,
+    };
+
+    assert!(matches!(
+        wrapped.exit_info.exit_reason,
+        ExitReason::UserRequested
+    ));
+    assert_eq!(
+        wrapped.worktree_exit_action,
+        WorktreeExitAction::Remove
+    );
 }

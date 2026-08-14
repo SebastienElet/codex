@@ -1,4 +1,3 @@
-use crate::worktree_exit_prompt::WorktreeExitPrompt;
 use clap::Args;
 use clap::FromArgMatches;
 use clap::Parser;
@@ -74,19 +73,6 @@ pub struct Cli {
 
     #[clap(skip)]
     pub config_overrides: CliConfigOverrides,
-
-    #[clap(skip)]
-    worktree_exit_prompt: WorktreeExitPrompt,
-}
-
-impl Cli {
-    pub fn enable_worktree_exit_prompt(&mut self) {
-        self.worktree_exit_prompt = WorktreeExitPrompt::Enabled;
-    }
-
-    pub(crate) fn worktree_exit_prompt(&self) -> WorktreeExitPrompt {
-        self.worktree_exit_prompt
-    }
 }
 
 impl std::ops::Deref for Cli {

@@ -13,6 +13,12 @@ pub enum WorktreeExitAction {
     Remove,
 }
 
+#[derive(Debug)]
+pub struct WorktreeAppExitInfo {
+    pub exit_info: AppExitInfo,
+    pub worktree_exit_action: WorktreeExitAction,
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum WorktreeExitPrompt {
     #[default]
