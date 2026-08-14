@@ -139,7 +139,11 @@ fn creates_worktree_for_existing_unattached_branch_with_slash() {
     let (_fixture, repository) = init_repository();
     let tip = git_stdout(&repository, ["rev-parse", "--verify", "HEAD^{commit}"]);
     git(&repository, ["branch", "team/feature"]);
-    assert_created_from(&repository, "team/feature", &tip);
+    let worktree = assert_created_from(&repository, "team/feature", &tip);
+    assert_eq!(
+        git_stdout(worktree.path(), ["symbolic-ref", "--quiet", "HEAD"]),
+        "refs/heads/team/feature"
+    );
 }
 
 #[test]

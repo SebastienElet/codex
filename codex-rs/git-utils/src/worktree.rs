@@ -123,7 +123,7 @@ pub fn resolve_or_create_worktree(
                 OsString::from("worktree"),
                 OsString::from("add"),
                 target.as_os_str().to_os_string(),
-                OsString::from(&requested_branch),
+                OsString::from(name),
             ],
             env,
         )?;
