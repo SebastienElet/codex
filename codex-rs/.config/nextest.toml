@@ -25,6 +25,9 @@ max-threads = 4
 [test-groups.core_apply_patch_cli_integration]
 max-threads = 1
 
+[test-groups.git_utils_processes]
+max-threads = 2
+
 [test-groups.windows_sandbox_legacy_sessions]
 max-threads = 1
 
@@ -45,6 +48,10 @@ filter = 'package(codex-app-server-protocol) & (test(typescript_schema_fixtures_
 test-group = 'app_server_protocol_codegen'
 
 [[profile.default.overrides]]
+filter = 'package(codex-git-utils) & kind(test)'
+test-group = 'git_utils_processes'
+
+[[profile.default.overrides]]
 # These integration tests spawn a fresh app-server subprocess per case.
 # Keep the library unit tests parallel.
 filter = 'package(codex-app-server) & kind(test)'
@@ -55,6 +62,10 @@ test-group = 'app_server_integration'
 # limits this to the machine's logical CPU count.
 filter = 'package(codex-app-server) & kind(test)'
 test-group = 'app_server_integration_local'
+
+[[profile.local.overrides]]
+filter = 'package(codex-git-utils) & kind(test)'
+test-group = 'git_utils_processes'
 
 [[profile.default.overrides]]
 # These tests exercise full Codex turns and apply_patch execution, and they are
