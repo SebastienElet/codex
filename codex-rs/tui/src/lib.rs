@@ -205,7 +205,6 @@ mod version;
 mod width;
 #[cfg(any(target_os = "windows", test))]
 mod windows_sandbox;
-#[allow(dead_code)]
 mod worktree_exit_prompt;
 mod workspace_command;
 mod workspace_messages;
@@ -1346,6 +1345,9 @@ async fn run_ratatui_app(
         initialized_terminal.stderr_guard,
     );
     let mut terminal_restore_guard = TerminalRestoreGuard::new();
+    let worktree_exit_prompt = cli.worktree_exit_prompt();
+    let mut should_log_session_end = false;
+    let mut app_result = async {
 
     #[cfg(not(debug_assertions))]
     {
@@ -1356,12 +1358,12 @@ async fn run_ratatui_app(
             match update_prompt::run_update_prompt_if_needed(&mut tui, &initial_config).await? {
                 UpdatePromptOutcome::Continue => {}
                 UpdatePromptOutcome::RunUpdate(action) => {
-                    terminal_restore_guard.restore()?;
                     return Ok(AppExitInfo {
                         token_usage: crate::token_usage::TokenUsage::default(),
                         thread_id: None,
                         resume_hint: None,
                         update_action: Some(action),
+                        worktree_exit_action: None,
                         exit_reason: ExitReason::UserRequested,
                     });
                 }
@@ -1371,6 +1373,7 @@ async fn run_ratatui_app(
 
     // Initialize high-fidelity session event logging if enabled.
     session_log::maybe_init(&initial_config);
+    should_log_session_end = true;
 
     let app_server_session = match start_app_server(
         &app_server_target,
@@ -1389,8 +1392,6 @@ async fn run_ratatui_app(
     {
         Ok(app_server) => AppServerSession::new(app_server, app_server_target.thread_params_mode()),
         Err(err) => {
-            terminal_restore_guard.restore_silently();
-            session_log::log_session_end();
             return Err(err);
         }
     }
@@ -1449,14 +1450,13 @@ async fn run_ratatui_app(
         .await?;
         if onboarding_result.should_exit {
             shutdown_app_server_if_present(app_server.take()).await;
-            terminal_restore_guard.restore_silently();
-            session_log::log_session_end();
             let _ = tui.terminal.clear();
             return Ok(AppExitInfo {
                 token_usage: crate::token_usage::TokenUsage::default(),
                 thread_id: None,
                 resume_hint: None,
                 update_action: None,
+                worktree_exit_action: None,
                 exit_reason: ExitReason::UserRequested,
             });
         }
@@ -1497,14 +1497,13 @@ async fn run_ratatui_app(
 
     let mut missing_session_exit = |id_str: &str, action: &str| {
         error!("Error finding conversation path: {id_str}");
-        terminal_restore_guard.restore_silently();
-        session_log::log_session_end();
         let _ = tui.terminal.clear();
         Ok(AppExitInfo {
             token_usage: crate::token_usage::TokenUsage::default(),
             thread_id: None,
             resume_hint: None,
             update_action: None,
+            worktree_exit_action: None,
             exit_reason: ExitReason::Fatal(format!(
                 "No saved session found with ID {id_str}. Run `codex {action}` without an ID to choose from existing sessions."
             )),
@@ -1556,13 +1555,12 @@ async fn run_ratatui_app(
             .await?
             {
                 resume_picker::SessionSelection::Exit => {
-                    terminal_restore_guard.restore_silently();
-                    session_log::log_session_end();
                     return Ok(AppExitInfo {
                         token_usage: crate::token_usage::TokenUsage::default(),
                         thread_id: None,
                         resume_hint: None,
                         update_action: None,
+                        worktree_exit_action: None,
                         exit_reason: ExitReason::UserRequested,
                     });
                 }
@@ -1617,13 +1615,12 @@ async fn run_ratatui_app(
         .await?
         {
             resume_picker::SessionSelection::Exit => {
-                terminal_restore_guard.restore_silently();
-                session_log::log_session_end();
                 return Ok(AppExitInfo {
                     token_usage: crate::token_usage::TokenUsage::default(),
                     thread_id: None,
                     resume_hint: None,
                     update_action: None,
+                    worktree_exit_action: None,
                     exit_reason: ExitReason::UserRequested,
                 });
             }
@@ -1647,21 +1644,16 @@ async fn run_ratatui_app(
     {
         Ok(ResolveCwdOutcome::Continue(cwd)) => cwd,
         Ok(ResolveCwdOutcome::Exit) => {
-            terminal_restore_guard.restore_silently();
-            session_log::log_session_end();
             return Ok(AppExitInfo {
                 token_usage: crate::token_usage::TokenUsage::default(),
                 thread_id: None,
                 resume_hint: None,
                 update_action: None,
+                worktree_exit_action: None,
                 exit_reason: ExitReason::UserRequested,
             });
         }
-        Err(err) => {
-            terminal_restore_guard.restore_silently();
-            session_log::log_session_end();
-            return Err(err);
-        }
+        Err(err) => return Err(err),
     };
 
     let picker_cancelled_without_selection = matches!(
@@ -1757,8 +1749,6 @@ async fn run_ratatui_app(
                     .with_remote_cwd_override(remote_cwd_override.clone())
             }
             Err(err) => {
-                terminal_restore_guard.restore_silently();
-                session_log::log_session_end();
                 return Err(err);
             }
         },
@@ -1818,10 +1808,20 @@ async fn run_ratatui_app(
     )
     .await;
 
+    app_result
+    }
+    .await;
+
+    if worktree_exit_prompt::should_run_worktree_exit_prompt(worktree_exit_prompt, &app_result) {
+        let action = worktree_exit_prompt::run_worktree_exit_prompt(&mut tui).await;
+        if let Ok(exit_info) = &mut app_result {
+            exit_info.worktree_exit_action = Some(action);
+        }
+    }
     terminal_restore_guard.restore_silently();
-    // Mark the end of the recorded session.
-    session_log::log_session_end();
-    // ignore error when collecting usage – report underlying error instead
+    if should_log_session_end {
+        session_log::log_session_end();
+    }
     app_result
 }
 
@@ -1844,15 +1844,6 @@ struct TerminalRestoreGuard {
 impl TerminalRestoreGuard {
     fn new() -> Self {
         Self { active: true }
-    }
-
-    #[cfg_attr(debug_assertions, allow(dead_code))]
-    fn restore(&mut self) -> color_eyre::Result<()> {
-        if self.active {
-            crate::tui::restore_after_exit()?;
-            self.active = false;
-        }
-        Ok(())
     }
 
     fn restore_silently(&mut self) {

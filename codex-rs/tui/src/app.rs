@@ -85,6 +85,7 @@ use crate::tui;
 use crate::tui::TuiEvent;
 use crate::update_action::UpdateAction;
 use crate::version::CODEX_CLI_VERSION;
+use crate::worktree_exit_prompt::WorktreeExitAction;
 use crate::workspace_command::AppServerWorkspaceCommandRunner;
 use crate::workspace_command::WorkspaceCommandRunner;
 use codex_ansi_escape::ansi_escape_line;
@@ -411,6 +412,7 @@ pub struct AppExitInfo {
     pub thread_id: Option<ThreadId>,
     pub resume_hint: Option<String>,
     pub update_action: Option<UpdateAction>,
+    pub worktree_exit_action: Option<WorktreeExitAction>,
     pub exit_reason: ExitReason,
 }
 
@@ -421,6 +423,7 @@ impl AppExitInfo {
             thread_id: None,
             resume_hint: None,
             update_action: None,
+            worktree_exit_action: None,
             exit_reason: ExitReason::Fatal(message.into()),
         }
     }
@@ -1296,6 +1299,7 @@ See the Codex keymap documentation for supported actions and examples."
             thread_id,
             resume_hint,
             update_action: app.pending_update_action,
+            worktree_exit_action: None,
             exit_reason,
         })
     }

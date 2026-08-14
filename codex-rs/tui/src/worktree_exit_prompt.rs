@@ -1,3 +1,4 @@
+use crate::app::{AppExitInfo, ExitReason};
 use crate::render::renderable::{ColumnRenderable, Renderable};
 use crate::tui::{FrameRequester, Tui, TuiEvent};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -12,11 +13,33 @@ pub enum WorktreeExitAction {
     Remove,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum WorktreeExitPrompt {
+    #[default]
+    Disabled,
+    Enabled,
+}
+
+pub(crate) fn should_run_worktree_exit_prompt(
+    prompt: WorktreeExitPrompt,
+    app_result: &color_eyre::Result<AppExitInfo>,
+) -> bool {
+    match (prompt, app_result) {
+        (WorktreeExitPrompt::Disabled, _) => false,
+        (WorktreeExitPrompt::Enabled, Ok(exit_info)) => match &exit_info.exit_reason {
+            ExitReason::UserRequested => true,
+            ExitReason::Fatal(_) => false,
+        },
+        (WorktreeExitPrompt::Enabled, Err(_)) => false,
+    }
+}
+
 pub(crate) async fn run_worktree_exit_prompt(tui: &mut Tui) -> WorktreeExitAction {
     let events = tui.event_stream();
     tokio::pin!(events);
     let mut screen = WorktreeExitPromptScreen::new(tui.frame_requester());
-    if draw_prompt(tui, &screen).is_err() {
+    if let Err(err) = draw_prompt(tui, &screen) {
+        tracing::warn!(error = %err, "failed to draw worktree exit prompt");
         return WorktreeExitAction::Keep;
     }
 
@@ -24,14 +47,16 @@ pub(crate) async fn run_worktree_exit_prompt(tui: &mut Tui) -> WorktreeExitActio
         let Some(event) = events.next().await else {
             break;
         };
-        if tui.screen_size_for_event(&event).is_err() {
+        if let Err(err) = tui.screen_size_for_event(&event) {
+            tracing::warn!(error = %err, "failed to read worktree exit prompt screen size");
             return WorktreeExitAction::Keep;
         }
         match event {
             TuiEvent::Key(key_event) => screen.handle_key(key_event),
             TuiEvent::Paste(_) => {}
             TuiEvent::Draw | TuiEvent::Resume | TuiEvent::Resize(_) => {
-                if draw_prompt(tui, &screen).is_err() {
+                if let Err(err) = draw_prompt(tui, &screen) {
+                    tracing::warn!(error = %err, "failed to draw worktree exit prompt");
                     return WorktreeExitAction::Keep;
                 }
             }

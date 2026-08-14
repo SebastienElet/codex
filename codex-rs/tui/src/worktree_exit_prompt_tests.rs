@@ -1,5 +1,8 @@
 use super::*;
-use crate::{test_backend::VT100Backend, tui::FrameRequester};
+use crate::app::{AppExitInfo, ExitReason};
+use crate::{Cli, test_backend::VT100Backend, tui::FrameRequester};
+use clap::Parser;
+use codex_protocol::ThreadId;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use pretty_assertions::assert_eq;
 use ratatui::{Terminal, widgets::FrameExt};
@@ -84,4 +87,68 @@ fn unknown_key_and_escape_do_not_confirm() {
     screen.handle_key(key(KeyCode::F(1)));
     screen.handle_key(key(KeyCode::Esc));
     assert_eq!(screen.selection, None);
+}
+
+fn app_exit_info(exit_reason: ExitReason) -> AppExitInfo {
+    AppExitInfo {
+        token_usage: Default::default(),
+        thread_id: None::<ThreadId>,
+        resume_hint: None,
+        update_action: None,
+        worktree_exit_action: None,
+        exit_reason,
+    }
+}
+
+#[test]
+fn worktree_exit_prompt_marker_is_disabled_until_enabled() {
+    let mut cli = Cli::try_parse_from(["codex"]).expect("parse cli");
+    assert_eq!(
+        cli.worktree_exit_prompt(),
+        WorktreeExitPrompt::Disabled
+    );
+
+    cli.enable_worktree_exit_prompt();
+
+    assert_eq!(cli.worktree_exit_prompt(), WorktreeExitPrompt::Enabled);
+}
+
+#[test]
+fn worktree_exit_prompt_is_skipped_when_disabled_for_user_exit() {
+    let result = Ok(app_exit_info(ExitReason::UserRequested));
+
+    assert!(!should_run_worktree_exit_prompt(
+        WorktreeExitPrompt::Disabled,
+        &result
+    ));
+}
+
+#[test]
+fn worktree_exit_prompt_runs_when_enabled_for_user_exit() {
+    let result = Ok(app_exit_info(ExitReason::UserRequested));
+
+    assert!(should_run_worktree_exit_prompt(
+        WorktreeExitPrompt::Enabled,
+        &result
+    ));
+}
+
+#[test]
+fn worktree_exit_prompt_is_skipped_when_enabled_for_fatal_exit() {
+    let result = Ok(app_exit_info(ExitReason::Fatal("fatal".to_string())));
+
+    assert!(!should_run_worktree_exit_prompt(
+        WorktreeExitPrompt::Enabled,
+        &result
+    ));
+}
+
+#[test]
+fn worktree_exit_prompt_is_skipped_when_enabled_for_error() {
+    let result = Err(color_eyre::eyre::eyre!("error"));
+
+    assert!(!should_run_worktree_exit_prompt(
+        WorktreeExitPrompt::Enabled,
+        &result
+    ));
 }
