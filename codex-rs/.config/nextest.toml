@@ -28,6 +28,9 @@ max-threads = 1
 [test-groups.git_utils_processes]
 max-threads = 2
 
+[test-groups.cli_mcp_processes]
+max-threads = 2
+
 [test-groups.windows_sandbox_legacy_sessions]
 max-threads = 1
 
@@ -52,6 +55,10 @@ filter = 'package(codex-git-utils)'
 test-group = 'git_utils_processes'
 
 [[profile.default.overrides]]
+filter = 'package(codex-cli) & (binary(mcp_add_remove) | binary(mcp_cloud_config) | binary(mcp_list))'
+test-group = 'cli_mcp_processes'
+
+[[profile.default.overrides]]
 # These integration tests spawn a fresh app-server subprocess per case.
 # Keep the library unit tests parallel.
 filter = 'package(codex-app-server) & kind(test)'
@@ -66,6 +73,10 @@ test-group = 'app_server_integration_local'
 [[profile.local.overrides]]
 filter = 'package(codex-git-utils)'
 test-group = 'git_utils_processes'
+
+[[profile.local.overrides]]
+filter = 'package(codex-cli) & (binary(mcp_add_remove) | binary(mcp_cloud_config) | binary(mcp_list))'
+test-group = 'cli_mcp_processes'
 
 [[profile.default.overrides]]
 # These tests exercise full Codex turns and apply_patch execution, and they are
