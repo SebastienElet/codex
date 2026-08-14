@@ -35,6 +35,15 @@ where
     );
 }
 
+fn git_stdout<I, S>(directory: &Path, args: I) -> String
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let env = None;
+    crate::operations::run_git_for_stdout(directory, args, env).expect("read git output")
+}
+
 fn add_worktree(repository: &Path, branch: &str, path: &Path) {
     git(
         repository,
@@ -67,6 +76,46 @@ fn absolute(path: &Path) -> AbsolutePathBuf {
     AbsolutePathBuf::from_absolute_path_checked(path).expect("absolute fixture path")
 }
 
+fn expected_worktree(repository: &Path, name: &str) -> GitWorktree {
+    let primary_checkout = repository.canonicalize().expect("canonical repository path");
+    GitWorktree {
+        path: absolute(&primary_checkout.join(".codex/worktrees").join(name)),
+        primary_checkout: absolute(&primary_checkout),
+    }
+}
+
+fn assert_created_from(repository: &Path, name: &str, expected_tip: &str) -> GitWorktree {
+    let actual = resolve_or_create_worktree(repository, name).expect("create worktree");
+    assert_eq!(actual, expected_worktree(repository, name));
+    assert_eq!(
+        git_stdout(
+            repository,
+            ["rev-parse", "--verify", &format!("refs/heads/{name}^{{commit}}")],
+        ),
+        expected_tip
+    );
+    actual
+}
+
+fn commit(repository: &Path, contents: &str, message: &str) -> String {
+    std::fs::write(repository.join("tracked.txt"), contents).expect("update tracked file");
+    git(repository, ["add", "tracked.txt"]);
+    git(repository, ["commit", "-m", message]);
+    git_stdout(repository, ["rev-parse", "--verify", "HEAD^{commit}"])
+}
+
+fn registered_worktree_paths(repository: &Path) -> Vec<AbsolutePathBuf> {
+    let env = None;
+    parse_worktree_list(
+        &run_git_for_stdout_bytes(repository, ["worktree", "list", "--porcelain", "-z"], env)
+            .expect("list worktrees"),
+    )
+    .expect("parse worktrees")
+    .into_iter()
+    .map(|record| record.path)
+    .collect()
+}
+
 #[test]
 fn reuses_registered_worktree_with_space() {
     let (fixture, repository) = init_repository();
@@ -83,6 +132,135 @@ fn reuses_registered_worktree_with_space() {
         }
     );
     assert_eq!(actual.path(), linked);
+}
+
+#[test]
+fn creates_worktree_for_existing_unattached_branch_with_slash() {
+    let (_fixture, repository) = init_repository();
+    let tip = git_stdout(&repository, ["rev-parse", "--verify", "HEAD^{commit}"]);
+    git(&repository, ["branch", "team/feature"]);
+    assert_created_from(&repository, "team/feature", &tip);
+}
+
+#[test]
+fn new_branch_prefers_origin_head_over_newer_local_main() {
+    let (_fixture, repository) = init_repository();
+    let remote_tip = git_stdout(&repository, ["rev-parse", "--verify", "HEAD^{commit}"]);
+    git(
+        &repository,
+        ["update-ref", "refs/remotes/origin/trunk", &remote_tip],
+    );
+    git(
+        &repository,
+        [
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/trunk",
+        ],
+    );
+    let main_tip = commit(&repository, "newer main\n", "advance main");
+    assert_ne!(remote_tip, main_tip);
+    assert_created_from(&repository, "from-origin", &remote_tip);
+}
+
+#[test]
+fn new_branch_uses_local_main_then_master_then_head() {
+    {
+        let (_fixture, repository) = init_repository();
+        let main_tip = git_stdout(&repository, ["rev-parse", "--verify", "HEAD^{commit}"]);
+        git(&repository, ["checkout", "-b", "current"]);
+        let head_tip = commit(&repository, "current head\n", "advance current");
+        assert_ne!(main_tip, head_tip);
+        assert_created_from(&repository, "from-main", &main_tip);
+    }
+    {
+        let (_fixture, repository) = init_repository();
+        let master_tip = git_stdout(&repository, ["rev-parse", "--verify", "HEAD^{commit}"]);
+        git(&repository, ["branch", "master"]);
+        git(&repository, ["checkout", "-b", "current"]);
+        git(&repository, ["branch", "-D", "main"]);
+        let head_tip = commit(&repository, "current head\n", "advance current");
+        assert_ne!(master_tip, head_tip);
+        assert_created_from(&repository, "from-master", &master_tip);
+    }
+    {
+        let (_fixture, repository) = init_repository();
+        git(&repository, ["checkout", "-b", "current"]);
+        git(&repository, ["branch", "-D", "main"]);
+        let head_tip = commit(&repository, "current head\n", "advance current");
+        assert_created_from(&repository, "from-head", &head_tip);
+    }
+}
+
+#[test]
+fn rejects_unborn_repository_without_creating_branch_or_worktree() {
+    let fixture = TempDir::new().expect("create fixture directory");
+    let repository = fixture.path().join("repository");
+    std::fs::create_dir(&repository).expect("create repository directory");
+    git(&repository, ["init", "-b", "current"]);
+    let expected = expected_worktree(&repository, "feature");
+    let error = resolve_or_create_worktree(&repository, "feature")
+        .expect_err("reject repository without base");
+    let GitToolingError::WorktreeBaseNotFound { path, name } = error else {
+        panic!("unexpected error: {error:?}");
+    };
+    assert_eq!(
+        (path, name),
+        (expected.path.clone(), "feature".to_string())
+    );
+    assert_eq!(
+        ref_resolves_to_commit(&repository, "refs/heads/feature").expect("check feature ref"),
+        false
+    );
+    assert_eq!(expected.path.try_exists().expect("check target path"), false);
+    assert_eq!(registered_worktree_paths(&repository).len(), 1);
+}
+
+#[test]
+fn removes_clean_worktree_without_deleting_branch() {
+    let (_fixture, repository) = init_repository();
+    let tip = git_stdout(&repository, ["rev-parse", "--verify", "HEAD^{commit}"]);
+    let worktree = assert_created_from(&repository, "removable", &tip);
+    let expected_primary = absolute(&repository.canonicalize().expect("canonical repository path"));
+    remove_worktree(&worktree).expect("remove clean worktree");
+    assert_eq!(worktree.path.try_exists().expect("check worktree path"), false);
+    assert_eq!(registered_worktree_paths(&repository), vec![expected_primary]);
+    assert_eq!(
+        git_stdout(
+            &repository,
+            ["rev-parse", "--verify", "refs/heads/removable^{commit}"],
+        ),
+        tip
+    );
+}
+
+#[test]
+fn refuses_to_remove_dirty_worktree_without_mutation() {
+    let (_fixture, repository) = init_repository();
+    let tip = git_stdout(&repository, ["rev-parse", "--verify", "HEAD^{commit}"]);
+    let worktree = assert_created_from(&repository, "dirty", &tip);
+    let changed = worktree.path.join("tracked.txt");
+    std::fs::write(&changed, "dirty\n").expect("modify linked worktree");
+    let expected_paths = vec![
+        absolute(&repository.canonicalize().expect("canonical repository path")),
+        worktree.path.clone(),
+    ];
+
+    let error = remove_worktree(&worktree).expect_err("refuse dirty worktree");
+
+    assert!(matches!(error, GitToolingError::GitCommand { .. }));
+    assert_eq!(registered_worktree_paths(&repository), expected_paths);
+    assert_eq!(
+        std::fs::read_to_string(changed).expect("read dirty contents"),
+        "dirty\n"
+    );
+    assert_eq!(
+        git_stdout(
+            &repository,
+            ["rev-parse", "--verify", "refs/heads/dirty^{commit}"],
+        ),
+        tip
+    );
 }
 
 #[test]
@@ -120,20 +298,6 @@ fn rejects_invalid_or_normalized_worktree_name_before_creating_codex_directory()
 fn rejects_occupied_worktree_targets_without_mutation() {
     let (_fixture, repository) = init_repository();
     let primary_checkout = repository.canonicalize().expect("canonical repository path");
-    let error = resolve_or_create_worktree(&repository, "feature-three")
-        .expect_err("report unregistered worktree");
-    let GitToolingError::WorktreeBaseNotFound { path, name } = error else {
-        panic!("unexpected error: {error:?}");
-    };
-    assert_eq!(
-        (path, name),
-        (
-            absolute(&primary_checkout.join(".codex/worktrees/feature-three")),
-            "feature-three".to_string(),
-        )
-    );
-    assert!(!repository.join(".codex").exists());
-
     let target = repository.join(".codex/worktrees/feature-two");
     std::fs::create_dir_all(&target).expect("create occupied target");
     let sentinel = target.join("sentinel.txt");

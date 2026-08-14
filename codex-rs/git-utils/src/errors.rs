@@ -52,7 +52,7 @@ pub enum GitToolingError {
         paths: Vec<AbsolutePathBuf>,
     },
     #[error(
-        "no worktree is registered for branch `{name}` and target path {path:?} is available"
+        "cannot create branch `{name}` at worktree path {path:?} because the repository has no commit to use as a base; create an initial commit and retry"
     )]
     WorktreeBaseNotFound {
         path: AbsolutePathBuf,

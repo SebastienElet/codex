@@ -7,7 +7,9 @@ use gix::bstr::ByteSlice;
 
 use crate::GitToolingError;
 use crate::operations::ensure_git_repository;
+use crate::operations::resolve_head;
 use crate::operations::resolve_repository_root;
+use crate::operations::run_git_for_status;
 use crate::operations::run_git_for_stdout_bytes;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -109,14 +111,95 @@ pub fn resolve_or_create_worktree(
         ancestor = path.parent();
     }
     match std::fs::symlink_metadata(target.as_path()) {
-        Ok(_) => Err(GitToolingError::WorktreePathOccupied { path: target }),
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
-            Err(GitToolingError::WorktreeBaseNotFound {
-                path: target,
-                name: name.to_string(),
-            })
+        Ok(_) => return Err(GitToolingError::WorktreePathOccupied { path: target }),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
+        Err(source) => return Err(source.into()),
+    }
+    let requested_branch = format!("refs/heads/{name}");
+    if ref_resolves_to_commit(&primary_checkout, &requested_branch)? {
+        run_git_for_status(
+            &primary_checkout,
+            [
+                OsString::from("worktree"),
+                OsString::from("add"),
+                target.as_os_str().to_os_string(),
+                OsString::from(&requested_branch),
+            ],
+            env,
+        )?;
+    } else {
+        let mut base = None;
+        for candidate in [
+            "refs/remotes/origin/HEAD",
+            "refs/heads/main",
+            "refs/heads/master",
+        ] {
+            if ref_resolves_to_commit(&primary_checkout, candidate)? {
+                base = Some(candidate.to_string());
+                break;
+            }
         }
-        Err(source) => Err(source.into()),
+        let base = match base {
+            Some(base) => base,
+            None => resolve_head(&primary_checkout)?.ok_or_else(|| {
+                GitToolingError::WorktreeBaseNotFound {
+                    path: target.clone(),
+                    name: name.to_string(),
+                }
+            })?,
+        };
+        run_git_for_status(
+            &primary_checkout,
+            [
+                OsString::from("worktree"),
+                OsString::from("add"),
+                OsString::from("-b"),
+                OsString::from(name),
+                target.as_os_str().to_os_string(),
+                OsString::from(base),
+            ],
+            env,
+        )?;
+    }
+    Ok(GitWorktree {
+        path: target,
+        primary_checkout,
+    })
+}
+
+pub fn remove_worktree(worktree: &GitWorktree) -> Result<(), GitToolingError> {
+    let env = None;
+    run_git_for_status(
+        &worktree.primary_checkout,
+        [
+            OsString::from("worktree"),
+            OsString::from("remove"),
+            worktree.path.as_os_str().to_os_string(),
+        ],
+        env,
+    )
+}
+
+fn ref_resolves_to_commit(
+    repository: &Path,
+    reference: &str,
+) -> Result<bool, GitToolingError> {
+    let env = None;
+    match run_git_for_status(
+        repository,
+        ["show-ref", "--verify", "--quiet", reference],
+        env,
+    ) {
+        Ok(()) => {
+            run_git_for_status(
+                repository,
+                ["rev-parse", "--verify", &format!("{reference}^{{commit}}")],
+                env,
+            )?;
+            Ok(true)
+        }
+        Err(GitToolingError::GitCommand { status, .. }) if status.code() == Some(1) => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
