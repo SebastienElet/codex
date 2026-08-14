@@ -167,10 +167,19 @@ fn new_branch_prefers_origin_head_over_newer_local_main() {
 fn new_branch_uses_local_main_then_master_then_head() {
     {
         let (_fixture, repository) = init_repository();
-        let main_tip = git_stdout(&repository, ["rev-parse", "--verify", "HEAD^{commit}"]);
+        let master_tip = git_stdout(&repository, ["rev-parse", "--verify", "HEAD^{commit}"]);
+        git(&repository, ["branch", "master"]);
+        let main_tip = commit(&repository, "newer main\n", "advance main");
         git(&repository, ["checkout", "-b", "current"]);
         let head_tip = commit(&repository, "current head\n", "advance current");
+        assert_ne!(master_tip, main_tip);
         assert_ne!(main_tip, head_tip);
+        assert_ne!(master_tip, head_tip);
+        assert_eq!(
+            ref_resolves_to_commit(&repository, "refs/remotes/origin/HEAD")
+                .expect("check origin HEAD"),
+            false
+        );
         assert_created_from(&repository, "from-main", &main_tip);
     }
     {
