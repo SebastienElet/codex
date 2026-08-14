@@ -11,6 +11,9 @@ use codex_utils_absolute_path::AbsolutePathBuf;
 use pretty_assertions::assert_eq;
 use tempfile::TempDir;
 
+const REMOVE_CHILD_PATH_ENV: &str = "CODEX_GIT_UTILS_REMOVE_CHILD_PATH";
+const REMOVE_CHILD_PRIMARY_ENV: &str = "CODEX_GIT_UTILS_REMOVE_CHILD_PRIMARY";
+
 fn git<I, S>(directory: &Path, args: I)
 where
     I: IntoIterator<Item = S>,
@@ -105,10 +108,20 @@ fn commit(repository: &Path, contents: &str, message: &str) -> String {
 }
 
 fn registered_worktree_paths(repository: &Path) -> Vec<AbsolutePathBuf> {
-    let env = None;
-    parse_worktree_list(
-        &run_git_for_stdout_bytes(repository, ["worktree", "list", "--porcelain", "-z"], env)
-            .expect("list worktrees"),
+    let git_env = [(OsString::from("LC_ALL"), OsString::from("C"))];
+    parse_worktree_list_with_fallback(
+        run_git_for_stdout_bytes(
+            repository,
+            ["worktree", "list", "--porcelain", "-z"],
+            Some(&git_env),
+        ),
+        || {
+            run_git_for_stdout_bytes(
+                repository,
+                ["worktree", "list", "--porcelain"],
+                Some(&git_env),
+            )
+        },
     )
     .expect("parse worktrees")
     .into_iter()
@@ -144,6 +157,48 @@ fn creates_worktree_for_existing_unattached_branch_with_slash() {
         git_stdout(worktree.path(), ["symbolic-ref", "--quiet", "HEAD"]),
         "refs/heads/team/feature"
     );
+}
+
+#[test]
+fn rejects_case_aliases_without_creating_a_second_worktree() {
+    let (fixture, repository) = init_repository();
+    let linked = fixture.path().join("uppercase-worktree");
+    add_worktree(&repository, "Foo", &linked);
+    let linked = absolute(&linked.canonicalize().expect("canonical linked worktree"));
+    assert_eq!(
+        resolve_or_create_worktree(&repository, "Foo").expect("resolve exact branch name"),
+        GitWorktree {
+            path: linked,
+            primary_checkout: absolute(
+                &repository.canonicalize().expect("canonical repository path")
+            ),
+        }
+    );
+    let local_refs = git_stdout(
+        &repository,
+        ["for-each-ref", "--format=%(refname)", "refs/heads/"],
+    );
+    assert!(local_refs.lines().any(|reference| reference == "refs/heads/Foo"));
+    assert!(!local_refs.lines().any(|reference| reference == "refs/heads/foo"));
+    let paths_before = registered_worktree_paths(&repository);
+
+    let result = resolve_or_create_worktree(&repository, "foo");
+    if ref_resolves_to_commit(&repository, "refs/heads/foo").expect("resolve lowercase ref") {
+        let error = result.expect_err("reject case alias");
+        let GitToolingError::InvalidWorktreeName { name } = error else {
+            panic!("unexpected error: {error:?}");
+        };
+        assert_eq!(name, "foo");
+        assert_eq!(registered_worktree_paths(&repository), paths_before);
+        assert_eq!(repository.join(".codex/worktrees/foo").exists(), false);
+    } else {
+        let worktree = result.expect("create case-distinct branch");
+        assert_eq!(worktree, expected_worktree(&repository, "foo"));
+        assert_eq!(
+            git_stdout(worktree.path(), ["symbolic-ref", "--quiet", "HEAD"]),
+            "refs/heads/foo"
+        );
+    }
 }
 
 #[test]
@@ -244,6 +299,90 @@ fn removes_clean_worktree_without_deleting_branch() {
             ["rev-parse", "--verify", "refs/heads/removable^{commit}"],
         ),
         tip
+    );
+}
+
+#[test]
+fn remove_worktree_relocates_process_cwd_before_removal() {
+    if let Some(path) = std::env::var_os(REMOVE_CHILD_PATH_ENV) {
+        let primary_checkout = std::env::var_os(REMOVE_CHILD_PRIMARY_ENV)
+            .expect("child primary checkout path");
+        let worktree = GitWorktree {
+            path: absolute(Path::new(&path)),
+            primary_checkout: absolute(Path::new(&primary_checkout)),
+        };
+        remove_worktree(&worktree).expect("remove worktree from child cwd");
+        assert_eq!(
+            absolute(&std::env::current_dir().expect("child current directory")),
+            worktree.primary_checkout
+        );
+        return;
+    }
+
+    for (name, nested) in [("cwd-root", false), ("cwd-nested", true)] {
+        let (_fixture, repository) = init_repository();
+        let tip = git_stdout(&repository, ["rev-parse", "--verify", "HEAD^{commit}"]);
+        let worktree = assert_created_from(&repository, name, &tip);
+        let child_cwd = if nested {
+            let nested = worktree.path.join("nested");
+            std::fs::create_dir(&nested).expect("create nested child cwd");
+            nested
+        } else {
+            worktree.path.clone()
+        };
+        let mut command = Command::new(std::env::current_exe().expect("current test executable"));
+        command
+            .args([
+                "--exact",
+                "worktree::tests::remove_worktree_relocates_process_cwd_before_removal",
+                "--nocapture",
+            ])
+            .current_dir(child_cwd)
+            .env(REMOVE_CHILD_PATH_ENV, worktree.path.as_os_str())
+            .env(
+                REMOVE_CHILD_PRIMARY_ENV,
+                worktree.primary_checkout.as_os_str(),
+            );
+        scrub_non_inheritable_env_vars(&mut command);
+        let output = command.output().expect("run removal child");
+        assert!(
+            output.status.success(),
+            "removal child failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            registered_worktree_paths(&repository),
+            vec![worktree.primary_checkout]
+        );
+    }
+}
+
+#[test]
+fn refuses_to_run_remove_when_process_cwd_cannot_move() {
+    let fixture = TempDir::new().expect("create fixture directory");
+    let worktree = GitWorktree {
+        path: absolute(&fixture.path().join("worktree")),
+        primary_checkout: absolute(&fixture.path().join("primary")),
+    };
+    let current_dir = worktree.path.join("nested");
+    let mut remove_called = false;
+    let error = remove_worktree_with(
+        &worktree,
+        &current_dir,
+        |_| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
+        || {
+            remove_called = true;
+            Ok(())
+        },
+    )
+    .expect_err("reject failed cwd move");
+    let GitToolingError::Io(source) = error else {
+        panic!("unexpected error: {error:?}");
+    };
+    assert_eq!(
+        (source.kind(), remove_called),
+        (std::io::ErrorKind::PermissionDenied, false)
     );
 }
 

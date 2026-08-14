@@ -116,7 +116,21 @@ pub fn resolve_or_create_worktree(
         Err(source) => return Err(source.into()),
     }
     let requested_branch = format!("refs/heads/{name}");
-    if ref_resolves_to_commit(&primary_checkout, &requested_branch)? {
+    let local_branches = run_git_for_stdout_bytes(
+        &primary_checkout,
+        ["for-each-ref", "--format=%(refname)", "refs/heads/"],
+        env,
+    )?;
+    let exact_branch_exists = local_branches
+        .split(|byte| *byte == b'\n')
+        .any(|reference| reference == requested_branch.as_bytes());
+    let branch_resolves = ref_resolves_to_commit(&primary_checkout, &requested_branch)?;
+    if exact_branch_exists != branch_resolves {
+        return Err(GitToolingError::InvalidWorktreeName {
+            name: name.to_string(),
+        });
+    }
+    if branch_resolves {
         run_git_for_status(
             &primary_checkout,
             [
@@ -168,16 +182,40 @@ pub fn resolve_or_create_worktree(
 }
 
 pub fn remove_worktree(worktree: &GitWorktree) -> Result<(), GitToolingError> {
+    let current_dir = std::env::current_dir()?;
     let env = None;
-    run_git_for_status(
-        &worktree.primary_checkout,
-        [
-            OsString::from("worktree"),
-            OsString::from("remove"),
-            worktree.path.as_os_str().to_os_string(),
-        ],
-        env,
+    remove_worktree_with(
+        worktree,
+        &current_dir,
+        |path| std::env::set_current_dir(path),
+        || {
+            run_git_for_status(
+                &worktree.primary_checkout,
+                [
+                    OsString::from("worktree"),
+                    OsString::from("remove"),
+                    worktree.path.as_os_str().to_os_string(),
+                ],
+                env,
+            )
+        },
     )
+}
+
+fn remove_worktree_with<SetCurrentDir, Remove>(
+    worktree: &GitWorktree,
+    current_dir: &Path,
+    set_current_dir: SetCurrentDir,
+    remove: Remove,
+) -> Result<(), GitToolingError>
+where
+    SetCurrentDir: FnOnce(&Path) -> Result<(), std::io::Error>,
+    Remove: FnOnce() -> Result<(), GitToolingError>,
+{
+    if current_dir.starts_with(worktree.path()) {
+        set_current_dir(&worktree.primary_checkout)?;
+    }
+    remove()
 }
 
 fn ref_resolves_to_commit(
