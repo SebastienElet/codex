@@ -114,7 +114,16 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    Ok(run_git(dir, args, env)?.output.stdout)
+    let run = run_git(dir, args, env)?;
+    let stderr = String::from_utf8_lossy(&run.output.stderr).trim().to_string();
+    if !stderr.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("git command `{}` wrote to stderr: {stderr}", run.command),
+        )
+        .into());
+    }
+    Ok(run.output.stdout)
 }
 
 fn run_git<I, S>(

@@ -32,6 +32,7 @@ ts-rs = { workspace = true, features = [
     "serde-json-impl",
     "no-serde-warnings",
 ] }
+unicase = { workspace = true }
 walkdir = { workspace = true }
 
 [dev-dependencies]

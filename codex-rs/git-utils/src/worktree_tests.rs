@@ -180,25 +180,142 @@ fn rejects_case_aliases_without_creating_a_second_worktree() {
     );
     assert!(local_refs.lines().any(|reference| reference == "refs/heads/Foo"));
     assert!(!local_refs.lines().any(|reference| reference == "refs/heads/foo"));
+    git(&repository, ["pack-refs", "--all"]);
     let paths_before = registered_worktree_paths(&repository);
 
-    let result = resolve_or_create_worktree(&repository, "foo");
-    if ref_resolves_to_commit(&repository, "refs/heads/foo").expect("resolve lowercase ref") {
-        let error = result.expect_err("reject case alias");
+    let error =
+        resolve_or_create_worktree(&repository, "foo").expect_err("reject packed case alias");
+    let GitToolingError::InvalidWorktreeName { name } = error else {
+        panic!("unexpected error: {error:?}");
+    };
+    assert_eq!(name, "foo");
+    assert_eq!(registered_worktree_paths(&repository), paths_before);
+    assert_eq!(repository.join(".codex/worktrees/foo").exists(), false);
+}
+
+#[test]
+fn rejects_exact_branch_when_a_case_alias_also_exists() {
+    let (fixture, repository) = init_repository();
+    let linked = fixture.path().join("uppercase-worktree");
+    add_worktree(&repository, "Foo", &linked);
+    git(&repository, ["pack-refs", "--all"]);
+    let tip = git_stdout(&repository, ["rev-parse", "--verify", "HEAD^{commit}"]);
+    git(&repository, ["update-ref", "refs/heads/foo", &tip]);
+    let lowercase_linked = fixture.path().join("lowercase-worktree");
+    git(
+        &repository,
+        [
+            OsStr::new("worktree"),
+            OsStr::new("add"),
+            lowercase_linked.as_os_str(),
+            OsStr::new("foo"),
+        ],
+    );
+    let paths_before = registered_worktree_paths(&repository);
+
+    let error = resolve_or_create_worktree(&repository, "foo")
+        .expect_err("reject exact branch with case alias");
+    let GitToolingError::InvalidWorktreeName { name } = error else {
+        panic!("unexpected error: {error:?}");
+    };
+    assert_eq!(name, "foo");
+    assert_eq!(registered_worktree_paths(&repository), paths_before);
+    assert_eq!(repository.join(".codex/worktrees/foo").exists(), false);
+}
+
+#[test]
+fn rejects_case_aliased_branch_prefix_after_packing_refs() {
+    let (fixture, repository) = init_repository();
+    let linked = fixture.path().join("uppercase-worktree");
+    add_worktree(&repository, "Foo", &linked);
+    git(&repository, ["pack-refs", "--all"]);
+    let paths_before = registered_worktree_paths(&repository);
+
+    let error = resolve_or_create_worktree(&repository, "foo/bar")
+        .expect_err("reject case-aliased packed prefix");
+    let GitToolingError::InvalidWorktreeName { name } = error else {
+        panic!("unexpected error: {error:?}");
+    };
+    assert_eq!(name, "foo/bar");
+    assert_eq!(registered_worktree_paths(&repository), paths_before);
+    assert_eq!(repository.join(".codex/worktrees/foo/bar").exists(), false);
+}
+
+#[test]
+fn rejects_unicode_aliases_after_packing_refs() {
+    for (existing, requested) in [("É", "é"), ("café", "cafe\u{301}"), ("I", "ı")] {
+        let (_fixture, repository) = init_repository();
+        git(&repository, ["branch", existing]);
+        git(&repository, ["pack-refs", "--all"]);
+        let paths_before = registered_worktree_paths(&repository);
+
+        let error = resolve_or_create_worktree(&repository, requested)
+            .expect_err("reject Unicode branch alias");
         let GitToolingError::InvalidWorktreeName { name } = error else {
             panic!("unexpected error: {error:?}");
         };
-        assert_eq!(name, "foo");
+        assert_eq!(name, requested);
         assert_eq!(registered_worktree_paths(&repository), paths_before);
-        assert_eq!(repository.join(".codex/worktrees/foo").exists(), false);
-    } else {
-        let worktree = result.expect("create case-distinct branch");
-        assert_eq!(worktree, expected_worktree(&repository, "foo"));
         assert_eq!(
-            git_stdout(worktree.path(), ["symbolic-ref", "--quiet", "HEAD"]),
-            "refs/heads/foo"
+            repository.join(".codex/worktrees").join(requested).exists(),
+            false
         );
     }
+}
+
+#[test]
+fn rejects_branch_inventory_warnings_before_mutation() {
+    let (_fixture, repository) = init_repository();
+    std::fs::write(repository.join(".git/refs/heads/Foo"), "broken\n")
+        .expect("write broken ref");
+    let paths_before = registered_worktree_paths(&repository);
+
+    let error = resolve_or_create_worktree(&repository, "foo")
+        .expect_err("reject branch inventory warning");
+    assert!(matches!(
+        error,
+        GitToolingError::Io(source) if source.kind() == std::io::ErrorKind::InvalidData
+    ));
+    assert_eq!(registered_worktree_paths(&repository), paths_before);
+    assert_eq!(repository.join(".codex/worktrees/foo").exists(), false);
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_non_utf8_branch_inventory_before_mutation() {
+    use std::io::Write;
+
+    let (_fixture, repository) = init_repository();
+    git(&repository, ["pack-refs", "--all"]);
+    let tip = git_stdout(&repository, ["rev-parse", "--verify", "HEAD^{commit}"]);
+    let mut packed_refs = std::fs::OpenOptions::new()
+        .append(true)
+        .open(repository.join(".git/packed-refs"))
+        .expect("open packed refs");
+    let mut packed_ref = tip.into_bytes();
+    packed_ref.extend_from_slice(b" refs/heads/Foo/\xff\n");
+    packed_refs
+        .write_all(&packed_ref)
+        .expect("write non-UTF-8 packed ref");
+    let paths_before = registered_worktree_paths(&repository);
+
+    let error = resolve_or_create_worktree(&repository, "foo")
+        .expect_err("reject non-UTF-8 branch inventory");
+    assert!(matches!(
+        error,
+        GitToolingError::Io(source) if source.kind() == std::io::ErrorKind::InvalidData
+    ));
+    assert_eq!(registered_worktree_paths(&repository), paths_before);
+    assert_eq!(repository.join(".codex/worktrees/foo").exists(), false);
+}
+
+#[test]
+fn creates_sibling_branch_under_existing_prefix_directory() {
+    let (_fixture, repository) = init_repository();
+    git(&repository, ["branch", "team/one"]);
+    let tip = git_stdout(&repository, ["rev-parse", "--verify", "HEAD^{commit}"]);
+
+    assert_created_from(&repository, "team/two", &tip);
 }
 
 #[test]
@@ -359,6 +476,51 @@ fn remove_worktree_relocates_process_cwd_before_removal() {
 }
 
 #[test]
+fn canonical_paths_drive_cwd_relocation() {
+    let fixture = TempDir::new().expect("create fixture directory");
+    let worktree = GitWorktree {
+        path: absolute(&fixture.path().join("junction")),
+        primary_checkout: absolute(&fixture.path().join("primary")),
+    };
+    let current_dir = worktree.path.join("nested");
+    let canonical_worktree = fixture.path().join("physical-worktree");
+    let canonical_current_dir = canonical_worktree.join("nested");
+    let mut relocated_to = None;
+    let mut remove_called = false;
+
+    remove_worktree_with(
+        &worktree,
+        &current_dir,
+        |path| {
+            if path == current_dir.as_path() {
+                Ok(canonical_current_dir.clone())
+            } else if path == worktree.path() {
+                Ok(canonical_worktree.clone())
+            } else {
+                panic!("unexpected path: {}", path.display());
+            }
+        },
+        |path| {
+            relocated_to = Some(path.to_path_buf());
+            Ok(())
+        },
+        || {
+            remove_called = true;
+            Ok(())
+        },
+    )
+    .expect("remove after relocating aliased cwd");
+
+    assert_eq!(
+        (relocated_to, remove_called),
+        (
+            Some(worktree.primary_checkout.as_path().to_path_buf()),
+            true
+        )
+    );
+}
+
+#[test]
 fn refuses_to_run_remove_when_process_cwd_cannot_move() {
     let fixture = TempDir::new().expect("create fixture directory");
     let worktree = GitWorktree {
@@ -366,10 +528,13 @@ fn refuses_to_run_remove_when_process_cwd_cannot_move() {
         primary_checkout: absolute(&fixture.path().join("primary")),
     };
     let current_dir = worktree.path.join("nested");
+    std::fs::create_dir_all(&current_dir).expect("create worktree cwd");
+    std::fs::create_dir(&worktree.primary_checkout).expect("create primary checkout");
     let mut remove_called = false;
     let error = remove_worktree_with(
         &worktree,
         &current_dir,
+        |path: &Path| std::fs::canonicalize(path),
         |_| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)),
         || {
             remove_called = true;

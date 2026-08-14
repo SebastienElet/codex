@@ -1,9 +1,11 @@
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::path::Path;
 use std::path::PathBuf;
 
 use codex_utils_absolute_path::AbsolutePathBuf;
 use gix::bstr::ByteSlice;
+use unicase::UniCase;
 
 use crate::GitToolingError;
 use crate::operations::ensure_git_repository;
@@ -36,7 +38,7 @@ pub fn resolve_or_create_worktree(
         ["check-ref-format", "--branch", name],
         env,
     )?;
-    let validated_name = validated_name
+    validated_name
         .strip_suffix(b"\n")
         .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
         .filter(|validated_name| *validated_name == name.as_bytes())
@@ -63,12 +65,61 @@ pub fn resolve_or_create_worktree(
         .ok_or(GitToolingError::MalformedWorktreeList)?
         .path
         .clone();
-    let mut requested_branch = b"refs/heads/".to_vec();
-    requested_branch.extend_from_slice(validated_name);
+    let requested_branch = format!("refs/heads/{name}");
+    let requested_components = name
+        .split('/')
+        .map(branch_component_keys)
+        .collect::<Vec<_>>();
+    let mut exact_branch_exists = false;
+    let mut branch_conflict_exists = false;
+    let local_branches = run_git_for_stdout_bytes(
+        &primary_checkout,
+        ["for-each-ref", "--format=%(refname)", "refs/heads/"],
+        env,
+    )?;
+    for reference in local_branches
+        .split(|byte| *byte == b'\n')
+        .filter(|reference| !reference.is_empty())
+    {
+        if reference == requested_branch.as_bytes() {
+            exact_branch_exists = true;
+            continue;
+        }
+        let existing_name = reference
+            .strip_prefix(b"refs/heads/")
+            .ok_or(std::io::Error::from(std::io::ErrorKind::InvalidData))?;
+        let existing_name = std::str::from_utf8(existing_name).map_err(|source| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, source)
+        })?;
+        let existing_components = existing_name
+            .split('/')
+            .map(branch_component_keys)
+            .collect::<Vec<_>>();
+        if existing_components
+            .iter()
+            .zip(&requested_components)
+            .all(|(existing, requested)| {
+                existing.0 == requested.0 || existing.1 == requested.1
+            })
+        {
+            branch_conflict_exists = true;
+        }
+    }
+    if branch_conflict_exists {
+        return Err(GitToolingError::InvalidWorktreeName {
+            name: name.to_string(),
+        });
+    }
+    let branch_resolves = ref_resolves_to_commit(&primary_checkout, &requested_branch)?;
+    if exact_branch_exists != branch_resolves {
+        return Err(GitToolingError::InvalidWorktreeName {
+            name: name.to_string(),
+        });
+    }
     let matching = records
         .iter()
         .enumerate()
-        .filter(|(_, record)| record.branch.as_deref() == Some(requested_branch.as_slice()))
+        .filter(|(_, record)| record.branch.as_deref() == Some(requested_branch.as_bytes()))
         .collect::<Vec<_>>();
     if matching.len() > 1 {
         return Err(GitToolingError::MultipleWorktreesForBranch {
@@ -114,21 +165,6 @@ pub fn resolve_or_create_worktree(
         Ok(_) => return Err(GitToolingError::WorktreePathOccupied { path: target }),
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
         Err(source) => return Err(source.into()),
-    }
-    let requested_branch = format!("refs/heads/{name}");
-    let local_branches = run_git_for_stdout_bytes(
-        &primary_checkout,
-        ["for-each-ref", "--format=%(refname)", "refs/heads/"],
-        env,
-    )?;
-    let exact_branch_exists = local_branches
-        .split(|byte| *byte == b'\n')
-        .any(|reference| reference == requested_branch.as_bytes());
-    let branch_resolves = ref_resolves_to_commit(&primary_checkout, &requested_branch)?;
-    if exact_branch_exists != branch_resolves {
-        return Err(GitToolingError::InvalidWorktreeName {
-            name: name.to_string(),
-        });
     }
     if branch_resolves {
         run_git_for_status(
@@ -181,13 +217,24 @@ pub fn resolve_or_create_worktree(
     })
 }
 
+fn branch_component_keys(component: &str) -> (String, String) {
+    let normalized = gix::utils::str::precompose(Cow::Borrowed(component));
+    let folded = UniCase::new(normalized.as_ref()).to_folded_case();
+    let uppercased = normalized.chars().flat_map(char::to_uppercase).collect();
+    (
+        gix::utils::str::precompose(Cow::Owned(folded)).into_owned(),
+        gix::utils::str::precompose(Cow::Owned(uppercased)).into_owned(),
+    )
+}
+
 pub fn remove_worktree(worktree: &GitWorktree) -> Result<(), GitToolingError> {
     let current_dir = std::env::current_dir()?;
     let env = None;
     remove_worktree_with(
         worktree,
         &current_dir,
-        |path| std::env::set_current_dir(path),
+        |path: &Path| std::fs::canonicalize(path),
+        |path: &Path| std::env::set_current_dir(path),
         || {
             run_git_for_status(
                 &worktree.primary_checkout,
@@ -202,17 +249,21 @@ pub fn remove_worktree(worktree: &GitWorktree) -> Result<(), GitToolingError> {
     )
 }
 
-fn remove_worktree_with<SetCurrentDir, Remove>(
+fn remove_worktree_with<Canonicalize, SetCurrentDir, Remove>(
     worktree: &GitWorktree,
     current_dir: &Path,
+    mut canonicalize: Canonicalize,
     set_current_dir: SetCurrentDir,
     remove: Remove,
 ) -> Result<(), GitToolingError>
 where
+    Canonicalize: FnMut(&Path) -> Result<PathBuf, std::io::Error>,
     SetCurrentDir: FnOnce(&Path) -> Result<(), std::io::Error>,
     Remove: FnOnce() -> Result<(), GitToolingError>,
 {
-    if current_dir.starts_with(worktree.path()) {
+    let current_dir = canonicalize(current_dir)?;
+    let worktree_path = canonicalize(worktree.path())?;
+    if current_dir.starts_with(worktree_path) {
         set_current_dir(&worktree.primary_checkout)?;
     }
     remove()
