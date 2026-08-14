@@ -79,6 +79,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 pub use token_usage::TokenUsage;
+pub use worktree_exit_prompt::WorktreeExitAction;
 use tracing::error;
 use tracing::warn;
 use tracing_appender::non_blocking;
@@ -204,6 +205,8 @@ mod version;
 mod width;
 #[cfg(any(target_os = "windows", test))]
 mod windows_sandbox;
+#[allow(dead_code)]
+mod worktree_exit_prompt;
 mod workspace_command;
 mod workspace_messages;
 

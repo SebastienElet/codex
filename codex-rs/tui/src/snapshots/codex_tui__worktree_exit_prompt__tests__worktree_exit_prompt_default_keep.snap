@@ -1,0 +1,11 @@
+---
+source: tui/src/worktree_exit_prompt_tests.rs
+assertion_line: 29
+expression: terminal.backend()
+---
+Keep the worktree?
+
+> Keep
+  Remove
+
+Use ↑/↓ to move, enter to confirm
